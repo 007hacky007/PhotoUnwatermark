@@ -77,6 +77,12 @@ jobs:
         shell: pwsh
         run: scripts/fetch-models.ps1
       - run: cargo test --workspace --release
+      # The stand-in for the Windows PC (no graphics card): the finding costs of the light
+      # profile on synthetic 24 MP photos, with the Windows targets asserted.
+      - name: Finding costs
+        env:
+          PUW_BUDGET: windows
+        run: cargo test -p puw-app --release --test timings synth_finding_costs -- --ignored --nocapture
 
   # The portable Windows app for manual testing, on request only. It does not wait for the
   # tests, so it is ready in minutes.

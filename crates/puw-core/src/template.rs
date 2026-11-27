@@ -33,6 +33,12 @@ pub const FOUND: f32 = 0.48;
 /// Minimum score for [`MatchStatus::Unsure`]; below it the result is [`MatchStatus::NotFound`].
 pub const UNSURE: f32 = 0.35;
 
+/// A group search whose fast path is below [`UNSURE`] and whose best coarse score over all
+/// scales is below this ends `NotFound` without a fine look. Synthetic sets: see
+/// `docs/notes/thresholds.md`, "Finding speed (Plan 2c)": the largest multiple of 0.01 that is
+/// at most 0.8 of the smallest coarse score at a true placement.
+pub const COARSE_REJECT: f32 = 0.20;
+
 /// Long side of the reference space in which edges are stored and compared.
 const REF_LONG: f32 = 1536.0;
 /// Coarse search runs at long side 1536 / 4 = 384.
@@ -301,12 +307,13 @@ pub(crate) fn find_on(t: &WatermarkTemplate, target: &Target) -> MatchResult {
 
     let mut best = fast_path(t, &pieces, &singles, target);
     if best.as_ref().is_none_or(|b| b.score < FOUND) {
+        let weak_fast = best.as_ref().is_none_or(|b| b.score < UNSURE);
         let group = if pieces.len() == 1 {
-            search(target, &singles[0], &[]).map(|p| Outcome::from_places(vec![(0, p)]))
+            search_group(target, &singles[0], weak_fast).map(|p| Outcome::from_places(vec![(0, p)]))
         } else {
             let all: Vec<usize> = (0..pieces.len()).collect();
             let group = Tmpl::new(&pieces, &all);
-            search(target, &group, &[])
+            search_group(target, &group, weak_fast)
                 .map(|p| check_pieces(target, &singles, group.place_pieces(&pieces, &p)))
         };
         keep_better(&mut best, group);
@@ -1226,14 +1233,58 @@ fn search_each(target: &Target, singles: &[Tmpl]) -> Outcome {
     o
 }
 
+/// One coarse peak: score, scale and the template centre in k-space.
+type Cand = (f32, f32, f32, f32);
+
+/// Step 2 for a group: [`search`], except that when the fast path was below [`UNSURE`]
+/// (`weak_fast`) and no coarse peak at any scale reaches [`COARSE_REJECT`], there is no fine
+/// look and no placement. Never used per piece in [`search_each`], so pieces placed apart stay
+/// reachable.
+fn search_group(target: &Target, tm: &Tmpl, weak_fast: bool) -> Option<Placement> {
+    let cands = coarse_peaks(target, tm, &[]);
+    if weak_fast && best_coarse(&cands) < COARSE_REJECT {
+        return None;
+    }
+    fine_look(target, tm, cands, &[])
+}
+
+fn best_coarse(cands: &[Cand]) -> f32 {
+    cands.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max)
+}
+
+/// The best coarse score of the whole watermark (the pieces searched for, as one group) over
+/// all scales on `img`, or `None` where no scale fits it or none scores above 0. Used to
+/// calibrate [`COARSE_REJECT`].
+#[doc(hidden)]
+pub fn coarse_best(t: &WatermarkTemplate, img: &MatchImage) -> Option<f32> {
+    let all = t
+        .pieces
+        .iter()
+        .map(|p| Prepared::new(p, t.ref_w, t.ref_h))
+        .collect::<Option<Vec<_>>>()?;
+    let (pieces, _) = split_carried(all);
+    if pieces.is_empty() {
+        return None;
+    }
+    let members: Vec<usize> = (0..pieces.len()).collect();
+    let group = Tmpl::new(&pieces, &members);
+    let stop = AtomicBool::new(false);
+    let cands = coarse_peaks(&Target::new(img, &stop), &group, &[]);
+    (!cands.is_empty()).then(|| best_coarse(&cands))
+}
+
 /// Steps 2/3: coarse search over scales, then refinement of the best few peaks. Placements
 /// overlapping a `claimed` rect (reference space) are skipped.
 fn search(target: &Target, tm: &Tmpl, claimed: &[[f32; 4]]) -> Option<Placement> {
-    // (score, k, template centre x, y in k-space)
-    let mut cands: Vec<(f32, f32, f32, f32)> = Vec::new();
+    fine_look(target, tm, coarse_peaks(target, tm, claimed), claimed)
+}
+
+/// The coarse peaks of `tm` over all scales: up to `PEAKS_PER_SCALE` per scale.
+fn coarse_peaks(target: &Target, tm: &Tmpl, claimed: &[[f32; 4]]) -> Vec<Cand> {
+    let mut cands: Vec<Cand> = Vec::new();
     for k in SCALES {
         if target.stopped() {
-            return None;
+            return Vec::new();
         }
         let cw = ((target.w as f32 / (COARSE_DOWN * k)).round() as usize).max(1);
         let ch = ((target.h as f32 / (COARSE_DOWN * k)).round() as usize).max(1);
@@ -1282,6 +1333,16 @@ fn search(target: &Target, tm: &Tmpl, claimed: &[[f32; 4]]) -> Option<Placement>
             }
         }
     }
+    cands
+}
+
+/// One fine look at every coarse peak, then refinement of the best `CANDIDATES`.
+fn fine_look(
+    target: &Target,
+    tm: &Tmpl,
+    cands: Vec<Cand>,
+    claimed: &[[f32; 4]],
+) -> Option<Placement> {
     // Coarse scores are not comparable across scales (more placements at small k, different
     // resampling), so every coarse peak gets one fine look at its own scale and the best few
     // by fine score are refined.

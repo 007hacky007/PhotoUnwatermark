@@ -24,7 +24,7 @@ pub type ProbMap = ImageBuffer<Luma<f32>, Vec<f32>>;
 #[derive(Debug, Clone)]
 pub struct GuessOptions {
     /// Long sides the photo is analysed at.
-    pub long_sides: [u32; 3],
+    pub long_sides: Vec<u32>,
     /// A pixel votes for the watermark when its probability exceeds this.
     pub threshold: f32,
     /// Number of scales that must agree.
@@ -36,10 +36,22 @@ pub struct GuessOptions {
 impl Default for GuessOptions {
     fn default() -> Self {
         Self {
-            long_sides: [768, 1280, 2048],
+            long_sides: vec![768, 1280, 2048],
             threshold: 0.5,
             votes: 2,
             grow_frac: 0.004,
+        }
+    }
+}
+
+impl GuessOptions {
+    /// One scale (long side 1280) and one vote, the rest as default: a third of the segmenter
+    /// runs of the default, for machines where the segmenter runs on the processor.
+    pub fn light() -> Self {
+        Self {
+            long_sides: vec![1280],
+            votes: 1,
+            ..Self::default()
         }
     }
 }

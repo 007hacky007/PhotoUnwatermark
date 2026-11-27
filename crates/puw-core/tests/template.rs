@@ -4,8 +4,9 @@ use image::{GrayImage, Luma, RgbImage};
 use puw_core::mask::Mask;
 use puw_core::ncc::masked_ncc;
 use puw_core::template::{
-    MatchBasis, MatchImage, MatchResult, MatchStatus, Transform, WatermarkTemplate, build_template,
-    find, find_in, find_until, main_bbox, saved_score, scores_at, triangle_luma, within,
+    COARSE_REJECT, MatchBasis, MatchImage, MatchResult, MatchStatus, Transform, UNSURE,
+    WatermarkTemplate, build_template, coarse_best, find, find_in, find_until, main_bbox,
+    saved_score, scores_at, triangle_luma, within,
 };
 use std::path::Path;
 use std::time::Instant;
@@ -1022,12 +1023,14 @@ fn pieces_apart_basis() {
 /// One golden row: label, status, basis, transform `[scale_x, scale_y, dx, dy]`, confidence.
 type Golden = (&'static str, MatchStatus, MatchBasis, Option<[f32; 4]>, f32);
 
-/// Recorded at edc07fc (before photos were prepared once), with `find` on the photos.
+/// Recorded at edc07fc (before photos were prepared once), with `find` on the photos; `random 02`
+/// re-recorded with `COARSE_REJECT`: the search is cut short and its confidence is the fast
+/// path's.
 #[rustfmt::skip]
 const SYNTHETIC_GOLDEN: &[Golden] = &[
     ("random 00", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 1.0000, 0.000, 0.000]), 1.00000),
     ("random 01", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 1.0000, -304.000, 442.000]), 0.95076),
-    ("random 02", MatchStatus::NotFound, MatchBasis::Search, None, 0.07599),
+    ("random 02", MatchStatus::NotFound, MatchBasis::Search, None, 0.00642),
     ("random 03", MatchStatus::Found, MatchBasis::Search, Some([0.6700, 0.6700, -105.190, -293.460]), 0.79785),
     ("random 04", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 1.0000, 669.000, -138.000]), 0.94422),
     ("random 05", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 1.0000, -260.000, 199.000]), 0.80279),
@@ -1111,4 +1114,220 @@ fn matching_is_unchanged_on_synthetic_sets() {
         }
     }
     assert!(bad.is_empty(), "changed rows:\n{}", bad.join("\n"));
+}
+
+/// `img` moved by `(dx, dy)` px, the uncovered edge filled by repeating the border.
+fn shifted(img: &RgbImage, dx: i64, dy: i64) -> RgbImage {
+    let (w, h) = img.dimensions();
+    RgbImage::from_fn(w, h, |x, y| {
+        let sx = (x as i64 - dx).clamp(0, w as i64 - 1) as u32;
+        let sy = (y as i64 - dy).clamp(0, h as i64 - 1) as u32;
+        *img.get_pixel(sx, sy)
+    })
+}
+
+/// The coarse score of `t` on `img`.
+fn coarse(t: &WatermarkTemplate, img: &RgbImage) -> f32 {
+    coarse_best(t, &MatchImage::new(img)).unwrap_or(f32::NEG_INFINITY)
+}
+
+/// Labelled scores.
+type Scores = Vec<(String, f32)>;
+
+/// The coarse scores at the true placement (`random` with the template of 00, visible marks;
+/// `styles`, each photo's own truth on itself shifted by 40 px; `fixed` with the template of 00)
+/// and on the `negative` photos with each of those templates.
+fn coarse_rows() -> (Scores, Scores) {
+    let synth = common::synth_dir();
+    let (fixed, random, styles, negative) = (
+        synth.join("fixed"),
+        synth.join("random"),
+        synth.join("styles"),
+        synth.join("negative"),
+    );
+    let (mut pos, mut neg) = (Vec::new(), Vec::new());
+    let mut templates: Vec<(String, WatermarkTemplate)> = Vec::new();
+    let t = build_template(&rgb(&random, "marked", "00"), &gt(&random, "00"));
+    for n in names(&random).iter().skip(1) {
+        if visibility(&random, n) >= MIN_VISIBLE {
+            pos.push((
+                format!("random {n}"),
+                coarse(&t, &rgb(&random, "marked", n)),
+            ));
+        }
+    }
+    templates.push(("random".into(), t));
+    for n in names(&styles) {
+        let img = rgb(&styles, "marked", &n);
+        let t = build_template(&img, &gt(&styles, &n));
+        pos.push((format!("styles {n}"), coarse(&t, &shifted(&img, 40, 40))));
+        templates.push((format!("styles {n}"), t));
+    }
+    let t = build_template(&rgb(&fixed, "marked", "00"), &gt(&fixed, "00"));
+    for n in names(&fixed).iter().skip(1) {
+        pos.push((format!("fixed {n}"), coarse(&t, &rgb(&fixed, "marked", n))));
+    }
+    templates.push(("fixed".into(), t));
+    for (tn, t) in &templates {
+        for n in names(&negative) {
+            neg.push((
+                format!("{tn} on negative {n}"),
+                coarse(t, &rgb(&negative, "marked", &n)),
+            ));
+        }
+    }
+    (pos, neg)
+}
+
+/// Prints the coarse scores that set `COARSE_REJECT`:
+/// `cargo test -p puw-core --release --test template coarse_score_sweep -- --ignored --nocapture`.
+/// With `PUW_REAL_DIR` and `PUW_MODELS_DIR` also the lowest and highest over the photos of set-a
+/// with set-a's drawing (the cleaned first guess of its representative photo), aggregates only.
+#[test]
+#[ignore = "prints score distributions, run with --release --nocapture"]
+fn coarse_score_sweep() {
+    let (pos, neg) = coarse_rows();
+    let min = |v: &[(String, f32)]| v.iter().map(|r| r.1).fold(f32::INFINITY, f32::min);
+    let max = |v: &[(String, f32)]| v.iter().map(|r| r.1).fold(f32::NEG_INFINITY, f32::max);
+    for (n, c) in &pos {
+        eprintln!("true placement {n}: {c:.3}");
+    }
+    for (n, c) in &neg {
+        eprintln!("negative {n}: {c:.3}");
+    }
+    eprintln!(
+        "true placement: {} rows, min {:.3}; negatives: {} rows, max {:.3}; COARSE_REJECT {COARSE_REJECT}",
+        pos.len(),
+        min(&pos),
+        neg.len(),
+        max(&neg)
+    );
+    let (Some(real), Some(models)) = (std::env::var_os("PUW_REAL_DIR"), common::models_dir())
+    else {
+        return;
+    };
+    let dir = Path::new(&real).join("set-a");
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .expect("read set-a")
+        .map(|e| e.expect("entry").path())
+        .filter(|p| p.is_file())
+        .collect();
+    paths.sort();
+    let paths = &paths[..paths.len().min(8)];
+    let engine = puw_core::Engine::new(
+        &puw_core::engine::ModelPaths::from_dir(&models).expect("model files"),
+        common::shipping_options(),
+    )
+    .expect("engine loads");
+    let photos: Vec<_> = paths
+        .iter()
+        .map(|p| puw_core::load(p).expect("load"))
+        .collect();
+    let rep = &photos[0];
+    let guess = puw_core::guess_photo(
+        &engine,
+        rep,
+        &puw_core::SetLayers::none(),
+        &puw_core::GuessOptions::default(),
+    )
+    .expect("guess");
+    let drawing = band_cleaned(&guess.mask);
+    let t = build_template(&rep.rgb, &drawing);
+    let scores: Vec<f32> = photos[1..].iter().map(|p| coarse(&t, &p.rgb)).collect();
+    eprintln!(
+        "set-a: {} photos, coarse min {:.3} max {:.3}",
+        scores.len(),
+        scores.iter().copied().fold(f32::INFINITY, f32::min),
+        scores.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+    );
+}
+
+/// A first guess as a person cleans it: groups with under a quarter of the largest group's
+/// pixels removed, and a band of 1 % of the height erased across the top.
+fn band_cleaned(guess: &Mask) -> Mask {
+    let (w, h) = guess.dimensions();
+    let comps = puw_core::mask::components(guess);
+    let groups = puw_core::mask::group_near(&comps, 0.02 * w.max(h) as f32);
+    let size = |g: &Vec<usize>| g.iter().map(|&i| u64::from(comps[i].pixels)).sum::<u64>();
+    let most = groups.iter().map(size).max().expect("a group");
+    let mut out = Mask::new(w, h);
+    for c in groups
+        .iter()
+        .filter(|g| 4 * size(g) >= most)
+        .flatten()
+        .map(|&i| &comps[i])
+    {
+        let (ox, oy) = (c.bbox.left() as u32, c.bbox.top() as u32);
+        for (x, y, p) in c.mask.enumerate_pixels() {
+            if p.0[0] != 0 {
+                out.put_pixel(ox + x, oy + y, *p);
+            }
+        }
+    }
+    let top = puw_core::mask::bbox(&out).expect("a set pixel").top() as u32;
+    for y in top..(top + h / 100).min(h) {
+        for x in 0..w {
+            out.put_pixel(x, y, Luma([0]));
+        }
+    }
+    out
+}
+
+/// Every `random` photo keeps its find with the cheap miss in place: `Found` or `Unsure` for the
+/// visible marks (the invisible one may stay `NotFound`), no `Found` count below the recorded
+/// 11, and every `styles` photo on its own truth stays `Found`.
+#[test]
+fn cheap_miss_keeps_every_find() {
+    let synth = common::synth_dir();
+    let (random, styles) = (synth.join("random"), synth.join("styles"));
+    let t = build_template(&rgb(&random, "marked", "00"), &gt(&random, "00"));
+    let mut found = 0;
+    for n in names(&random) {
+        let r = find(&t, &rgb(&random, "marked", &n));
+        eprintln!("random {n}: {:?} {:.3}", r.status, r.confidence);
+        if r.status == MatchStatus::Found {
+            found += 1;
+        }
+        if visibility(&random, &n) >= MIN_VISIBLE {
+            assert_ne!(r.status, MatchStatus::NotFound, "random {n}");
+        }
+    }
+    assert!(found >= 11, "Found {found} of 12");
+    for n in names(&styles) {
+        let img = rgb(&styles, "marked", &n);
+        let r = find(&build_template(&img, &gt(&styles, &n)), &img);
+        assert_eq!(
+            r.status,
+            MatchStatus::Found,
+            "styles {n}: {:.3}",
+            r.confidence
+        );
+    }
+}
+
+/// Photos without the mark end `NotFound`. The brief asked for at least 4 of the 6 to be turned
+/// away by the coarse score alone, but with the fixed template their coarse scores (0.30-0.36)
+/// are above the lowest coarse score at a true placement (0.25), so none is: the count is
+/// printed, not asserted (see `docs/notes/thresholds.md`, "Finding speed (Plan 2c)").
+#[test]
+fn cheap_miss_on_photos_without_it() {
+    let synth = common::synth_dir();
+    let (fixed, negative) = (synth.join("fixed"), synth.join("negative"));
+    let t = build_template(&rgb(&fixed, "marked", "00"), &gt(&fixed, "00"));
+    let (mut cheap, mut all) = (0, 0);
+    for n in names(&negative) {
+        let img = rgb(&negative, "marked", &n);
+        let r = find(&t, &img);
+        let c = coarse(&t, &img);
+        eprintln!(
+            "negative {n}: {:?} {:.3} coarse {c:.3}",
+            r.status, r.confidence
+        );
+        assert_eq!(r.status, MatchStatus::NotFound, "negative {n}");
+        assert!(r.confidence < UNSURE, "negative {n}: {}", r.confidence);
+        all += 1;
+        cheap += (c < COARSE_REJECT) as usize;
+    }
+    assert_eq!(all, 6);
+    eprintln!("{cheap} of {all} below COARSE_REJECT {COARSE_REJECT}");
 }

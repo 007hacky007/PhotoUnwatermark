@@ -991,3 +991,757 @@ fn real_triples_with_edited_drawings() {
         }
     }
 }
+
+// ---- Finding costs (Plan 2c, task 2) ----
+
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+
+use image::{GrayImage, Luma, RgbImage};
+use puw_core::{
+    Engine, EngineOptions, FindProfile, MatchImage, MatchStatus, ModelPaths, PositionPrior,
+    SetLayers, WatermarkTemplate,
+};
+use rayon::prelude::*;
+
+/// The one-line load average, for the numbers printed below ("n/a" where `uptime` has none).
+fn load_avg() -> String {
+    std::process::Command::new("uptime")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| {
+            s.split("load average")
+                .nth(1)
+                .map(|t| t.trim_start_matches(['s', ':', ' ']).trim().to_owned())
+        })
+        .unwrap_or_else(|| "n/a".into())
+}
+
+/// An engine as the app builds it (`AppCore::engine`), with the models of the finder loaded:
+/// the load time of the second one (the first fills the compiled-model cache).
+fn finder_engine(models: &Path, prefer_gpu: bool) -> (Engine, f64) {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let opts = EngineOptions {
+        prefer_gpu,
+        gpu_helper_dir: None,
+        intra_threads: Some(threads.saturating_sub(1).max(1)),
+        cache_dir: Some(common::model_cache_dir()),
+    };
+    let paths = ModelPaths::from_dir(models).unwrap();
+    let load = |opts: &EngineOptions| {
+        let t = Instant::now();
+        let e = Engine::new(&paths, opts.clone()).unwrap();
+        e.load(ModelKind::Segmenter).unwrap();
+        e.load(ModelKind::Face).unwrap();
+        (e, secs(t))
+    };
+    drop(load(&opts));
+    let (e, warm) = load(&opts);
+    (e, warm)
+}
+
+/// A drawing: the photo it is made on (`None`: the representative photo of the set, picked as
+/// the finder picks it) and its mask over that photo (`None`: the cleaned first guess of the
+/// finder on that photo, [`cleaned_guess`]).
+struct Drawing {
+    photo: Option<PathBuf>,
+    mask: Option<GrayImage>,
+}
+
+/// A photo the watermark moved on: the photo, an in-memory shift in shares of its width and
+/// height applied before matching, and where the drawing must be found, as shares of the
+/// photo's width and height from where it was drawn.
+struct Moved {
+    path: PathBuf,
+    shift: (f32, f32),
+    expect: (f32, f32),
+}
+
+/// What [`finding_rows`] times.
+struct Scenario {
+    /// The set of one watermark: the photos (the first is the representative) and its drawing.
+    set: Vec<PathBuf>,
+    set_drawing: Drawing,
+    /// The drawing of `moved_drawing` (the set's own when `None`) on the photos it moved on,
+    /// without layers.
+    moved_drawing: Option<Drawing>,
+    moved: Vec<Moved>,
+    /// Instead of `moved`: the set's photos but the representative, each shifted in memory by
+    /// these shares of its width and height, where the drawing must be found.
+    moved_set: Option<(f32, f32)>,
+    /// Whether every moved photo must be found at its new place (else the count is printed).
+    strict_moved: bool,
+    /// Drawings and the photos that do not have their watermark
+    /// (`None`: the set's own drawing).
+    misses: Vec<(Option<Drawing>, Vec<PathBuf>)>,
+}
+
+/// Seconds per photo (`prep`, `hit`, `hit_nb`, `moved`, `miss`) and per call (`layers8`,
+/// `guess`), with the model's `load`.
+#[derive(Debug, Clone, Copy)]
+struct Costs {
+    load: f64,
+    prep: f64,
+    hit: f64,
+    hit_nb: f64,
+    moved: f64,
+    miss: f64,
+    layers8: f64,
+    guess: f64,
+}
+
+impl Costs {
+    /// First look, and the two whole-set runs of the brief (every round counted as a full
+    /// sample of `k` first guesses and one matching pass over every photo left).
+    fn models(&self, k: usize) -> (f64, f64, f64) {
+        self.models_with(k, self.hit)
+    }
+
+    /// The same with the `hit` row of a prior the set does not back (a search on every photo).
+    fn worst_models(&self, k: usize) -> (f64, f64, f64) {
+        self.models_with(k, self.hit_nb)
+    }
+
+    fn models_with(&self, k: usize, hit: f64) -> (f64, f64, f64) {
+        let k = k as f64;
+        let layers24 = 3.0 * self.layers8;
+        let f = self.load + 5.0 * self.prep + 15.0 * self.miss + layers24 + k * self.guess;
+        let t_a = self.load
+            + 200.0 * self.prep
+            + 2.0 * (layers24 + k * self.guess)
+            + 198.0 * hit
+            + 95.0 * self.miss;
+        let t_b = self.load
+            + 200.0 * self.prep
+            + 3.0 * layers24
+            + 10.0 / 8.0 * self.layers8
+            + 4.0 * k * self.guess
+            + 158.0 * hit
+            + 29.0 * self.moved
+            + 165.0 * self.miss;
+        (f, t_a, t_b)
+    }
+}
+
+fn pool() -> rayon::ThreadPool {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) / 2;
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build()
+        .unwrap()
+}
+
+/// `img` moved by `(dx, dy)` px, the uncovered edge filled by repeating the border.
+fn shifted(img: &RgbImage, dx: i64, dy: i64) -> RgbImage {
+    let (w, h) = img.dimensions();
+    RgbImage::from_fn(w, h, |x, y| {
+        *img.get_pixel(
+            (x as i64 - dx).clamp(0, w as i64 - 1) as u32,
+            (y as i64 - dy).clamp(0, h as i64 - 1) as u32,
+        )
+    })
+}
+
+/// The template of a drawing on `photo`, and with `block` set a copy of the drawing with a block
+/// of scene beside it added: a drawing the set does not back, whose search runs
+/// on every photo.
+fn template_of(
+    engine: &Engine,
+    profile: &FindProfile,
+    layers: &SetLayers,
+    photo: &Path,
+    given: Option<&GrayImage>,
+    block: bool,
+) -> WatermarkTemplate {
+    let photo = puw_core::load(photo).unwrap();
+    let (w, h) = photo.rgb.dimensions();
+    let mut mask = match given {
+        Some(m) => m.clone(),
+        None => {
+            let g = puw_core::guess_photo(engine, &photo, layers, &profile.guess).unwrap();
+            let bytes = cleaned_guess(g.mask.as_raw(), w, h);
+            puw_core::Mask::from_raw(w, h, bytes).unwrap()
+        }
+    };
+    if block {
+        // A second block with as many pixels as the drawing, in the proportions of its box,
+        // beside it (3 % of the long side apart, on the side with room): a mark the set does
+        // not show.
+        let b = puw_core::mask::bbox(&mask).unwrap();
+        let count = mask.pixels().filter(|p| p.0[0] != 0).count() as f32;
+        let f = (count / (b.width() as f32 * b.height() as f32))
+            .sqrt()
+            .min(1.0);
+        let (bw, bh) = (
+            (b.width() as f32 * f) as u32,
+            (b.height() as f32 * f) as u32,
+        );
+        let gap = (0.03 * w.max(h) as f32) as u32;
+        let right = b.left() as u32 + b.width() + gap + bw <= w;
+        let x0 = if right {
+            b.left() as u32 + b.width() + gap
+        } else {
+            b.left() as u32 - gap - bw
+        };
+        let y0 = b.top() as u32 + (b.height() - bh) / 2;
+        for y in y0..y0 + bh {
+            for x in x0..x0 + bw {
+                mask.put_pixel(x, y, Luma([255]));
+            }
+        }
+    }
+    puw_core::build_template(&photo.rgb, &mask)
+}
+
+/// Runs every row of the finding costs for `profile` and prints them.
+fn finding_rows(
+    label: &str,
+    engine: &Engine,
+    load: f64,
+    profile: &FindProfile,
+    sc: &Scenario,
+) -> Costs {
+    let pool = pool();
+    let never = AtomicBool::new(false);
+    let mut paths: Vec<PathBuf> = sc.set.clone();
+    paths.extend(sc.moved.iter().map(|m| m.path.clone()));
+    for (_, ps) in &sc.misses {
+        paths.extend(ps.iter().cloned());
+    }
+    paths.sort();
+    paths.dedup();
+
+    let t = Instant::now();
+    let prepared: Vec<MatchImage> = pool.install(|| {
+        paths
+            .par_iter()
+            .map(|p| puw_core::prepare(p).unwrap())
+            .collect()
+    });
+    let prep = secs(t) / paths.len() as f64;
+    let prepared: HashMap<&PathBuf, &MatchImage> = paths.iter().zip(&prepared).collect();
+
+    let t = Instant::now();
+    let layers = puw_core::build_set_layers(&sc.set, &puw_core::Progress::none()).unwrap();
+    let layers8 = secs(t);
+
+    let mut runs: Vec<f64> = (0..3)
+        .map(|_| {
+            let t = Instant::now();
+            let photo = puw_core::load(&sc.set[0]).unwrap();
+            puw_core::guess_photo(engine, &photo, &SetLayers::none(), &profile.guess).unwrap();
+            secs(t)
+        })
+        .collect();
+    runs.sort_by(f64::total_cmp);
+    let guess = runs[1];
+
+    let near = |tr: &puw_core::Transform, (ex, ey): (f32, f32), (w, h): (u32, u32)| {
+        let long = w.max(h) as f32;
+        (tr.scale_x - 1.0).abs() < 0.01
+            && (tr.scale_y - 1.0).abs() < 0.01
+            && (tr.dx - ex * w as f32).abs() < 0.01 * long
+            && (tr.dy - ey * h as f32).abs() < 0.01 * long
+    };
+
+    // The set's drawing, made on the photo the finder would show first.
+    let (rep, rep_mask) = match (&sc.set_drawing.photo, &sc.set_drawing.mask) {
+        (None, None) => {
+            let sample = puw_core::representative_sample(sc.set.len());
+            let sample = &sample[..profile.sample.min(sample.len())];
+            let guesses: Vec<_> = sample
+                .iter()
+                .map(|&i| {
+                    let photo = puw_core::load(&sc.set[i]).unwrap();
+                    puw_core::guess_photo(engine, &photo, &layers, &profile.guess).unwrap()
+                })
+                .collect();
+            let k = puw_core::pick_representative(&guesses);
+            let (w, h) = guesses[k].mask.dimensions();
+            let bytes = cleaned_guess(guesses[k].mask.as_raw(), w, h);
+            (sample[k], Some(GrayImage::from_raw(w, h, bytes).unwrap()))
+        }
+        (Some(p), m) => (sc.set.iter().position(|q| q == p).unwrap(), m.clone()),
+        (None, Some(m)) => (0, Some(m.clone())),
+    };
+    let t_set = template_of(
+        engine,
+        profile,
+        &layers,
+        &sc.set[rep],
+        rep_mask.as_ref(),
+        false,
+    );
+
+    // hit: the set's drawing over the other photos, with the set's layers.
+    let prior = PositionPrior::new(&t_set, &layers);
+    let others: Vec<PathBuf> = sc
+        .set
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != rep)
+        .map(|(_, p)| p.clone())
+        .collect();
+    let others = &others[..];
+    let t = Instant::now();
+    let results: Vec<_> = pool.install(|| {
+        others
+            .par_iter()
+            .map(|p| puw_core::match_in(&t_set, prior.as_ref(), prepared[p], &never))
+            .collect()
+    });
+    let hit = secs(t) / others.len() as f64;
+    let mut bad = 0;
+    for (r, p) in results.iter().zip(others) {
+        let ok = r.status != MatchStatus::NotFound
+            && r.transform
+                .is_some_and(|tr| near(&tr, (0.0, 0.0), prepared[p].native_size()));
+        bad += (!ok) as usize;
+    }
+    eprintln!(
+        "{label}: hit {} of {} Found or Unsure at the same place (backed: {})",
+        others.len() - bad,
+        others.len(),
+        prior.as_ref().is_some_and(PositionPrior::backed)
+    );
+    assert_eq!(bad, 0, "{label}: hit rows not at the same place");
+
+    // hit_nb: the same with a prior the set does not back.
+    let t_nb = template_of(
+        engine,
+        profile,
+        &layers,
+        &sc.set[rep],
+        rep_mask.as_ref(),
+        true,
+    );
+    let prior_nb = PositionPrior::new(&t_nb, &layers);
+    assert!(
+        prior_nb.as_ref().is_some_and(|p| !p.backed()),
+        "{label}: premise: a prior the set does not back"
+    );
+    let t = Instant::now();
+    let nb: Vec<_> = pool.install(|| {
+        others
+            .par_iter()
+            .map(|p| puw_core::match_in(&t_nb, prior_nb.as_ref(), prepared[p], &never))
+            .collect()
+    });
+    let hit_nb = secs(t) / others.len() as f64;
+    assert!(
+        nb.iter().all(|r| r.status != MatchStatus::Found),
+        "{label}: a Found held back by no support"
+    );
+
+    // moved: the drawing on photos the watermark moved on, without layers.
+    let t_moved = match &sc.moved_drawing {
+        Some(d) => template_of(
+            engine,
+            profile,
+            &SetLayers::none(),
+            d.photo.as_ref().unwrap(),
+            d.mask.as_ref(),
+            false,
+        ),
+        None => t_set.clone(),
+    };
+    let moved_list: Vec<Moved> = match sc.moved_set {
+        Some(by) => others
+            .iter()
+            .map(|p| Moved {
+                path: p.clone(),
+                shift: by,
+                expect: by,
+            })
+            .collect(),
+        None => sc
+            .moved
+            .iter()
+            .map(|m| Moved {
+                path: m.path.clone(),
+                shift: m.shift,
+                expect: m.expect,
+            })
+            .collect(),
+    };
+    let moved_imgs: Vec<MatchImage> = moved_list
+        .iter()
+        .map(|m| {
+            if m.shift == (0.0, 0.0) {
+                return prepared[&m.path].clone();
+            }
+            let photo = puw_core::load(&m.path).unwrap();
+            let (w, h) = photo.rgb.dimensions();
+            let s = shifted(
+                &photo.rgb,
+                (m.shift.0 * w as f32).round() as i64,
+                (m.shift.1 * h as f32).round() as i64,
+            );
+            MatchImage::new(&s)
+        })
+        .collect();
+    let t = Instant::now();
+    let results: Vec<_> = pool.install(|| {
+        moved_imgs
+            .par_iter()
+            .map(|img| puw_core::match_in(&t_moved, None, img, &never))
+            .collect()
+    });
+    let moved = secs(t) / moved_imgs.len() as f64;
+    let mut bad = 0;
+    for ((r, img), m) in results.iter().zip(&moved_imgs).zip(&moved_list) {
+        let ok = r.status != MatchStatus::NotFound
+            && r.transform
+                .is_some_and(|tr| near(&tr, (m.expect.0, m.expect.1), img.native_size()));
+        bad += (!ok) as usize;
+    }
+    eprintln!(
+        "{label}: moved {} of {} Found or Unsure within 1 % of the move",
+        moved_imgs.len() - bad,
+        moved_imgs.len()
+    );
+    if sc.strict_moved {
+        assert_eq!(bad, 0, "{label}: moved rows not at the new place");
+    }
+
+    // miss: drawings on photos without their watermark.
+    let templates: Vec<(WatermarkTemplate, &Vec<PathBuf>)> = sc
+        .misses
+        .iter()
+        .map(|(d, ps)| {
+            let t = match d {
+                None => t_set.clone(),
+                Some(d) => template_of(
+                    engine,
+                    profile,
+                    &SetLayers::none(),
+                    d.photo.as_ref().unwrap(),
+                    d.mask.as_ref(),
+                    false,
+                ),
+            };
+            (t, ps)
+        })
+        .collect();
+    let jobs: Vec<(&WatermarkTemplate, &MatchImage)> = templates
+        .iter()
+        .flat_map(|(t, ps)| {
+            let prepared = &prepared;
+            ps.iter().map(move |p| (t, prepared[p]))
+        })
+        .collect();
+    let t = Instant::now();
+    let results: Vec<_> = pool.install(|| {
+        jobs.par_iter()
+            .map(|(t, img)| puw_core::match_in(t, None, img, &never))
+            .collect()
+    });
+    let miss = secs(t) / jobs.len() as f64;
+    let found = results
+        .iter()
+        .filter(|r| r.status == MatchStatus::Found)
+        .count();
+    eprintln!("{label}: miss {found} Found of {}", jobs.len());
+    assert_eq!(found, 0, "{label}: a Found on a photo without it");
+
+    let c = Costs {
+        load,
+        prep,
+        hit,
+        hit_nb,
+        moved,
+        miss,
+        layers8,
+        guess,
+    };
+    let (f, t_a, t_b) = c.models(profile.sample);
+    let (wf, wt_a, wt_b) = c.worst_models(profile.sample);
+    eprintln!(
+        "{label} (sample {}, load average {}): load {load:.2} s, prep {prep:.3}, hit {hit:.3}, hit_nb {hit_nb:.3}, moved {moved:.3}, miss {miss:.3} s per photo; layers8 {layers8:.2}, guess {guess:.2} s; F {f:.1}, T_A {t_a:.1}, T_B {t_b:.1} s; with every photo a search (hit_nb): F {wf:.1}, T_A {wt_a:.1}, T_B {wt_b:.1} s",
+        profile.sample,
+        load_avg()
+    );
+    c
+}
+
+/// Asserts the targets of the brief for `c`: `mac` is 40 / 300 / 300 s, else 120 / 300 / 300.
+fn assert_budget(label: &str, c: &Costs, k: usize, mac: bool) {
+    let (f, t_a, t_b) = c.models(k);
+    let first = if mac { 40.0 } else { 120.0 };
+    eprintln!("{label}: budget F <= {first}, T_A <= 300, T_B <= 300");
+    assert!(f <= first, "{label}: F {f:.1} s");
+    assert!(t_a <= 300.0, "{label}: T_A {t_a:.1} s");
+    assert!(t_b <= 300.0, "{label}: T_B {t_b:.1} s");
+}
+
+/// The profiles to run: with `PUW_BUDGET=mac` the full one with the graphics engine, with
+/// `PUW_BUDGET=windows` the light one on the processor, otherwise every row (full and light with
+/// the engine as shipped, light on the processor alone). Each is (label, profile, prefer_gpu).
+fn finding_profiles() -> (Vec<(&'static str, FindProfile, bool)>, Option<bool>) {
+    match std::env::var("PUW_BUDGET").as_deref() {
+        Ok("mac") => (
+            vec![("full", FindProfile::full(), cfg!(target_os = "macos"))],
+            Some(true),
+        ),
+        Ok("windows") => (
+            vec![("light, processor only", FindProfile::light(), false)],
+            Some(false),
+        ),
+        _ => (
+            vec![
+                ("full", FindProfile::full(), cfg!(target_os = "macos")),
+                ("light", FindProfile::light(), cfg!(target_os = "macos")),
+                ("light, processor only", FindProfile::light(), false),
+            ],
+            None,
+        ),
+    }
+}
+
+fn run_finding_costs(models: &Path, sc: &Scenario) {
+    let (profiles, budget) = finding_profiles();
+    let mut engines: HashMap<bool, (Engine, f64)> = HashMap::new();
+    for (label, profile, gpu) in profiles {
+        let (engine, load) = engines
+            .entry(gpu)
+            .or_insert_with(|| finder_engine(models, gpu));
+        let c = finding_rows(label, engine, *load, &profile, sc);
+        if let Some(mac) = budget {
+            assert_budget(label, &c, profile.sample, mac);
+        }
+    }
+}
+
+/// Finding costs on the real set-a (8 photos, one fixed watermark) and set-b (one photo):
+/// `prep`, `hit`, `moved`, `miss`, `guess`, `layers8`, `load` and the models `F`, `T_A`, `T_B` per
+/// profile (see the plan). With `PUW_BUDGET=mac` the full profile must meet the Mac targets,
+/// with `PUW_BUDGET=windows` the light profile on the processor alone the Windows ones; without
+/// it everything is printed. Aggregates only. `PUW_MODELS_DIR=$PWD/models
+/// PUW_REAL_DIR=$PWD/local/real cargo test -p puw-app --release --test timings real_finding_costs
+/// -- --ignored --nocapture`.
+#[test]
+#[ignore = "acceptance run, needs models and local photos"]
+fn real_finding_costs() {
+    let Some(models) = common::models_dir() else {
+        eprintln!("skipped: PUW_MODELS_DIR not set");
+        return;
+    };
+    let Some(real) = std::env::var_os("PUW_REAL_DIR").map(PathBuf::from) else {
+        eprintln!("skipped: PUW_REAL_DIR not set");
+        return;
+    };
+    let a = photos_in(&real.join("set-a"));
+    assert_eq!(a.len(), 8, "set-a has 8 photos");
+    let b = photos_in(&real.join("set-b"));
+    assert_eq!(b.len(), 1, "set-b has 1 photo");
+    let sc = Scenario {
+        set: a.clone(),
+        set_drawing: Drawing {
+            photo: None,
+            mask: None,
+        },
+        moved_drawing: None,
+        moved: Vec::new(),
+        moved_set: Some((0.07, 0.05)),
+        // The first guess of the real set covers about 95 % of the photo's height, so a shift
+        // of 5 % of it takes the drawing out of the frame: the search runs in full and ends
+        // not found, which is the cost this row measures.
+        strict_moved: false,
+        misses: vec![
+            (
+                Some(Drawing {
+                    photo: Some(b[0].clone()),
+                    mask: None,
+                }),
+                a.clone(),
+            ),
+            (None, b.clone()),
+        ],
+    };
+    run_finding_costs(&models, &sc);
+}
+
+const SYNTH_W: u32 = 6000;
+const SYNTH_H: u32 = 4000;
+
+/// `img` upscaled to 24 MP (Triangle) and written to `path` as JPEG, quality 92.
+fn write_24mp(img: &RgbImage, path: &Path) {
+    let big = image::imageops::resize(img, SYNTH_W, SYNTH_H, image::imageops::FilterType::Triangle);
+    let file = std::io::BufWriter::new(fs::File::create(path).unwrap());
+    image::codecs::jpeg::JpegEncoder::new_with_quality(file, 92)
+        .encode_image(&big)
+        .unwrap();
+}
+
+fn upscaled_mask(m: &GrayImage) -> GrayImage {
+    image::imageops::resize(m, SYNTH_W, SYNTH_H, image::imageops::FilterType::Nearest)
+}
+
+/// Synthetic 24 MP photos in `dir`: 8 of `fixed/marked`, 4 logo photos, 6 of `negative/marked`.
+fn synth_scenario(dir: &Path) -> Scenario {
+    let open = |p: PathBuf| image::open(p).unwrap().to_rgb8();
+    let fixed: Vec<PathBuf> = (0..8)
+        .map(|k| {
+            let p = dir.join(format!("fixed-{k:02}.jpg"));
+            write_24mp(
+                &open(
+                    common::synth("fixed")
+                        .join("marked")
+                        .join(format!("{k:02}.png")),
+                ),
+                &p,
+            );
+            p
+        })
+        .collect();
+    let truth = image::open(common::synth("fixed").join("mask").join("00.png"))
+        .unwrap()
+        .to_luma8();
+    let png = dir.join("png");
+    let logos = common::logo_photos(&png, 4);
+    let mut logo_paths = Vec::new();
+    for (k, (p, _)) in logos.iter().enumerate() {
+        let out = dir.join(format!("logo-{k:02}.jpg"));
+        write_24mp(&open(p.clone()), &out);
+        logo_paths.push(out);
+    }
+    let plain: Vec<PathBuf> = (0..6)
+        .map(|k| {
+            let p = dir.join(format!("plain-{k:02}.jpg"));
+            write_24mp(
+                &open(
+                    common::synth("negative")
+                        .join("marked")
+                        .join(format!("{k:02}.png")),
+                ),
+                &p,
+            );
+            p
+        })
+        .collect();
+    let (lw, lh) = logos[0].1.dimensions();
+    let at = |k: usize| common::LOGO_AT[k % common::LOGO_AT.len()];
+    let moved = (1..4)
+        .map(|k| Moved {
+            path: logo_paths[k].clone(),
+            shift: (0.0, 0.0),
+            expect: (
+                (at(k).0 as f32 - at(0).0 as f32) / lw as f32,
+                (at(k).1 as f32 - at(0).1 as f32) / lh as f32,
+            ),
+        })
+        .collect();
+    let sc = Scenario {
+        set: fixed.clone(),
+        set_drawing: Drawing {
+            photo: Some(fixed[0].clone()),
+            mask: Some(upscaled_mask(&truth)),
+        },
+        moved_drawing: Some(Drawing {
+            photo: Some(logo_paths[0].clone()),
+            mask: Some(upscaled_mask(&logos[0].1)),
+        }),
+        moved,
+        moved_set: None,
+        strict_moved: true,
+        misses: vec![(None, plain)],
+    };
+    let _ = fs::remove_dir_all(&png);
+    sc
+}
+
+/// Writes the 200-photo scenario B set into `dir` as 24 MP JPEGs, for timing the app by hand:
+/// W1 the `fixed` text at its place on 100 photos made from the `clean` photos of every
+/// synthetic set, W2 `ring_logo` at one place on 60, W3 `bars_logo` at a different place on each
+/// of 30, and 10 with none. Nothing here comes from real photos.
+fn write_scenario_b(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    let synth = common::synth_dir();
+    let mut clean: Vec<PathBuf> = Vec::new();
+    for set in ["fixed", "random", "styles", "negative"] {
+        let mut v: Vec<PathBuf> = fs::read_dir(synth.join(set).join("clean"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "png"))
+            .collect();
+        v.sort();
+        clean.extend(v);
+    }
+    let base = |k: usize| -> RgbImage {
+        let img = image::open(&clean[k % clean.len()]).unwrap().to_rgb8();
+        image::imageops::resize(&img, 1536, 1024, image::imageops::FilterType::Triangle)
+    };
+    // The fixed set's text: what photo 00 shows over its clean version, inside its truth.
+    let f = synth.join("fixed");
+    let (marked, clean0, truth) = (
+        image::open(f.join("marked").join("00.png"))
+            .unwrap()
+            .to_rgb8(),
+        image::open(f.join("clean").join("00.png"))
+            .unwrap()
+            .to_rgb8(),
+        image::open(f.join("mask").join("00.png"))
+            .unwrap()
+            .to_luma8(),
+    );
+    let ring = common::ring_logo();
+    let bars = common::bars_logo();
+    let blend = |img: &mut RgbImage, logo: &GrayImage, x: u32, y: u32| {
+        for (lx, ly, p) in logo.enumerate_pixels() {
+            if p.0[0] != 0 {
+                for c in &mut img.get_pixel_mut(x + lx, y + ly).0 {
+                    *c = (*c as f32 * 0.7 + 255.0 * 0.3).round() as u8;
+                }
+            }
+        }
+    };
+    for k in 0..200usize {
+        let mut img = base(k);
+        let name = if k < 100 {
+            for (x, y, t) in truth.enumerate_pixels() {
+                if t.0[0] != 0 {
+                    let (m, c) = (marked.get_pixel(x, y), clean0.get_pixel(x, y));
+                    let p = img.get_pixel_mut(x, y);
+                    for i in 0..3 {
+                        p.0[i] =
+                            (p.0[i] as i32 + m.0[i] as i32 - c.0[i] as i32).clamp(0, 255) as u8;
+                    }
+                }
+            }
+            format!("w1-{k:03}")
+        } else if k < 160 {
+            blend(&mut img, &ring, 1100, 800);
+            format!("w2-{k:03}")
+        } else if k < 190 {
+            let j = (k - 160) as u32;
+            blend(&mut img, &bars, 60 + (j * 97) % 1300, 40 + (j * 61) % 900);
+            format!("w3-{k:03}")
+        } else {
+            format!("none-{k:03}")
+        };
+        write_24mp(&img, &dir.join(format!("{name}.jpg")));
+    }
+}
+
+/// Finding costs on synthetic 24 MP photos (any machine): 8 of the fixed set, 4 logo photos
+/// and 6 without a watermark, as JPEG in a temporary folder. `PUW_BUDGET=mac` asserts the Mac
+/// targets with the full profile, `PUW_BUDGET=windows` the Windows ones with the light profile
+/// on the processor alone; without it everything is printed. `PUW_SYNTH_SET=<folder>` also
+/// writes the 200-photo scenario B set there. `PUW_MODELS_DIR=$PWD/models cargo test -p puw-app
+/// --release --test timings synth_finding_costs -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing run, needs models"]
+fn synth_finding_costs() {
+    let Some(models) = common::models_dir() else {
+        eprintln!("skipped: PUW_MODELS_DIR not set");
+        return;
+    };
+    if let Some(dir) = std::env::var_os("PUW_SYNTH_SET").map(PathBuf::from) {
+        write_scenario_b(&dir);
+        eprintln!("wrote the scenario B set to the folder given");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let sc = synth_scenario(tmp.path());
+    run_finding_costs(&models, &sc);
+}

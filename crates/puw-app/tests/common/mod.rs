@@ -329,3 +329,11 @@ pub fn mixed_set(core: &AppCore, dir: &Path) -> Mixed {
         plain,
     }
 }
+
+/// A third watermark: three filled bars (each 90 x 9, 5 px apart) in a 90 x 40 box.
+pub fn bars_logo() -> GrayImage {
+    GrayImage::from_fn(90, 40, |_, y| {
+        let band = y % 14;
+        Luma([if band < 9 { 255 } else { 0 }])
+    })
+}

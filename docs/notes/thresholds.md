@@ -921,7 +921,9 @@ Real acceptance (Core ML; other work kept the machine busy, load averages given)
   91 / 21; grown 1 % 96 / 16 -> 29 / 83; grown 2 % 78 / 34 -> 22 / 90; grown 3 % 5 / 107 -> 2 /
   110; shrunk 1 % (re-run at f96f498) 21 / 27, 9 not found, 55 `Unsure` elsewhere -> 21 / 33, 9
   not found, 49 elsewhere. Fix round 2's shrunk 1 % row (40 elsewhere) was out of date after
-  round 3.
+  round 3. Plan 2c task 1 (pieces placed apart are held back as `Unsure`, never covered by the
+  saved position, ruling 1.3): shrunk 1 % is now 21 / 14, 9 not found, 68 `Unsure` elsewhere (19
+  photos moved from the saved place to where the search put them; no `Found` gained or lost).
 
 `search_wins` (fix round 3, Minor 2) is now like for like: a search result elsewhere, `Found` or
 `Unsure`, beats the saved place when the scored template (the layer cut, on the set's edges)
@@ -1084,3 +1086,118 @@ from the finder's own guess:
 A placement is kept per strip photo while the drawing's main box moves by at most 1 % of the
 reference's sides (`KEEP_PLACEMENT`), for `Found` and `Unsure`; `NotFound` is looked for again
 after every change of the drawing, as the change may be what finds it.
+
+## Finding speed (Plan 2c)
+
+Task 2 of Plan 2c: a cheap miss (`COARSE_REJECT`), the light finding profile (`FindProfile`,
+`GuessOptions::light()`) and the speed of finding against the budgets. Machine: Apple silicon Mac,
+Core ML, release build. The machine was busy with other work all through the runs: the load
+average is given next to every timing and the numbers are higher than on a quiet machine.
+
+### Cheap miss: `COARSE_REJECT`
+
+A group search whose fast path is below `UNSURE` and whose best coarse score over all scales
+(`template::coarse_best`) is below `COARSE_REJECT` ends `NotFound` with no fine look; the
+confidence is the fast path's. It applies to the group search only, never per piece in
+`search_each`, so a mark whose pieces moved apart is still reached (for a template of several
+pieces the per-piece search still runs after a rejected group). `coarse_score_sweep` (ignored test
+in `tests/template.rs`) prints the scores:
+
+| Coarse score | Rows | Min | Max |
+|---|---|---|---|
+| true placement, `random` (template of 00, the 10 visible marks) | 10 | 0.386 | 0.829 |
+| true placement, `styles` (own truth on itself shifted by 40 px) | 5 | 0.268 | 0.908 |
+| true placement, `fixed` (template of 00) | 7 | 0.253 | 0.397 |
+| true placement, all synthetic | 22 | 0.253 | 0.908 |
+| `negative`, template of `random` 00 | 6 | 0.168 | 0.206 |
+| `negative`, each `styles` template | 30 | 0.033 | 0.297 |
+| `negative`, template of `fixed` 00 | 6 | 0.300 | 0.356 |
+| real set-a, set-a's drawing (cleaned first guess of its first photo) on the other 7 | 7 | 0.248 | 0.623 |
+
+`COARSE_REJECT` = 0.20: the largest multiple of 0.01 that is at most 0.8 x 0.253. Set-a's lowest
+(0.248) stays above it, as required.
+
+Effect on the synthetic sets: only `random 02` (the invisible mark, `NotFound` either way)
+changes in `matching_is_unchanged_on_synthetic_sets`: confidence 0.07599 -> 0.00642 (the fast
+path's, the search being cut short); that row is re-recorded. None of the `negative` rows
+changes, and `cheap_miss_on_photos_without_it` found 0 of the 6 `negative` photos below the
+constant with the `fixed` template (coarse 0.30-0.36), not the 4 the brief expected: a faint
+`fixed` mark scores at its true place (0.25-0.40) about as high as a photo without it. The
+count is printed, not asserted. On the real set the cut is large (see the cost tables: the miss
+row).
+
+### Recall of the profiles (`profile_recall`, ignored test in `tests/detect.rs`)
+
+First guess of `guess_single` against the truth (IoU of the raw guess mask), mean / minimum:
+
+| Profile | `fixed` (8) | `random` (12) | `styles` (5) | logo photos (4) |
+|---|---|---|---|---|
+| `full()` (scales 768, 1280, 2048, 2 votes) | 0.594 / 0.418 | 0.668 / 0.250 | 0.585 / 0.000 | 0.528 / 0.249 |
+| `light()` (scale 1280, 1 vote) | 0.337 / 0.203 | 0.439 / 0.269 | 0.423 / 0.198 | 0.189 / 0.085 |
+
+Matched `Found` or `Unsure` at the true place (the placed drawing covers at least half of the
+truth) with the drawing made of the profile's grown guess, uncleaned: `full()` `random` 0 of 11,
+`styles` 2 of 5, logo photos 1 of 3; `light()` 0 of 11, 2 of 5, 0 of 3. This measure is weak: the
+uncleaned guess takes in scene that the person erases in the app. False `Found` on the 6
+`negative` photos with the `fixed` drawing: 0 for both profiles. The light first guess is looser
+(its IoU is lower on every set) and finds the mark of `fixed/00` with IoU 0.41 (`light_guess_runs_one_scale`).
+`default_guess_is_unchanged` holds the default guess of `fixed/00` (coverage 0.01593,
+confidence 0.958).
+
+### Costs (`real_finding_costs`, `synth_finding_costs` in `crates/puw-app/tests/timings.rs`)
+
+Both measure on the matching pool (half the cores) with the models warm; times per photo unless
+noted. `hit` is set-a's (or the fixed set's) drawing over the other photos with the set's layers;
+`hit_nb` the same with a drawing the set does not back (the drawing plus a block of as many pixels
+beside it, a prior that is `Some` but not backed, so the search runs on every photo); `moved` the
+drawing without layers on photos it moved on; `miss` drawings on photos without them. Models
+(every round counted as a full sample of `k` first guesses and one matching pass over every photo
+left, the worst case):
+
+```
+layers24 = 3 x layers8
+F   = load + 5 prep + 15 miss + layers24 + k guess
+T_A = load + 200 prep + 2 (layers24 + k guess) + 198 hit + (80 + 15) miss
+T_B = load + 200 prep + 3 layers24 + (10/8) layers8 + 4 k guess + 158 hit + 29 moved + 165 miss
+Mac (full profile):      F <= 40,  T_A <= 300, T_B <= 300
+Windows (light profile): F <= 120, T_A <= 300, T_B <= 300
+```
+
+The models below use the backed `hit`; the second line of each cell uses `hit_nb` (every photo a
+search) as the worst case.
+
+Real set-a (8 photos of 24 MP) and set-b (1 photo), `real_finding_costs`:
+
+| Profile (sample) | load | prep | hit | hit_nb | moved | miss | layers8 | guess | F | T_A | T_B | load average |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `full()` (3), Core ML | 0.94 s | 0.063 | 0.193 | 2.95 | 1.33 | 0.266 | 5.64 s | 6.47 s | 41.6 | 149.8 | 262.1 | 21 |
+| `light()` (1), Core ML | 0.94 s | 0.064 | 0.113 | 2.23 | 0.66 | 0.056 | 5.61 s | 2.07 s | 21.0 | 79.2 | 125.8 | 24 |
+| `light()` (1), processor only (proxy for Windows) | 0.29 s | 0.064 | 0.112 | 2.22 | 0.65 | 0.057 | 5.62 s | 10.38 s | 28.7 | 95.1 | 158.0 | 18 |
+
+With `hit_nb` as the hit (worst case: every photo of the set is a search with a big drawing): `full()`
+F 41.6, T_A 694.6, T_B 696.8; `light()` 21.0 / 498.8 / 460.7; processor only 28.7 / 512.2 / 490.9.
+The moved row on the real set is not at the new place: the real first guess covers about 95 % of the
+photo's height, so a shift of 5 % of it takes the drawing out of the frame and the search ends not
+found; the row times that full search (the synthetic row below does find its photos).
+
+Synthetic 24 MP photos (8 fixed, 4 logo, 6 without; JPEG 92), `synth_finding_costs`:
+
+| Profile (sample) | load | prep | hit | hit_nb | moved | miss | layers8 | guess | F | T_A | T_B | load average |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `full()` (3), Core ML (`PUW_BUDGET=mac`) | 0.93 s | 0.041 | 0.005 | 0.354 | 0.094 | 0.137 | 4.69 s | 6.62 s | 37.1 | 90.9 | 162.7 | 16 |
+| `light()` (1), processor only (`PUW_BUDGET=windows`) | 0.33 s | 0.040 | 0.005 | 0.349 | 0.091 | 0.136 | 4.72 s | 10.36 s | 27.1 | 71.1 | 123.9 | 23 |
+
+Against the targets: the synthetic rows pass both (Mac and the Windows proxy). The real Mac row
+meets `T_A` and `T_B` and misses `F` by 1.6 s at load average 21 (41.6 against 40): of its 41.6 s,
+`layers24` is 16.9, the three first guesses 19.4, the 15 misses 4.0, the load 0.9, the 5
+preparations 0.3. The levers of the brief: the cheaper set check is already in (Task 1 shares one
+`Target` per photo and `scores_at` runs only when the search is not `NotFound`; the single-photo
+split of a search with a big drawing is 0.14 s for the set position, 5.7 s for the search, 0.14 s
+for `scores_at`); smaller copies would cut the miss term only (4 s of the 41.6) and were not built;
+half-size fine looks cut the worst-case `hit_nb` from 2.95 to 2.28 s on the real set but do nothing
+for `F`, so they were not kept. The Windows rows are measured by the CI step (`windows-latest`,
+`PUW_BUDGET=windows`); the processor-only Mac row is the proxy.
+
+`real_triples_with_edited_drawings` (56 x 13) with `COARSE_REJECT` 0.20, load average 5-6, 2848 s:
+every count equals the Task 1 record (97/15, 112/0, 91/21, 29/83, 22/90, 2/110, shrunk 1 % 21/14
+with 9 not found and 68 `Unsure` elsewhere, shrunk 2 % 5/5, shrunk 3 % 2/1); 0 `Found` elsewhere.

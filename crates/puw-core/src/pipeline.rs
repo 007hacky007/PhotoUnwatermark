@@ -57,6 +57,39 @@ pub const BATCH_LUMA_BUDGET: u64 = 1_200_000_000;
 /// Most photos [`representative_sample`] picks.
 pub const REPRESENTATIVE_CAP: usize = 3;
 
+/// How a search for a set's watermark spends its time: how many photos make a sample of first
+/// guesses, how each is guessed, and the long side photos are matched at.
+#[derive(Debug, Clone)]
+pub struct FindProfile {
+    /// Photos guessed per round (a [`representative_sample`] of this many).
+    pub sample: usize,
+    /// How each sample photo is guessed.
+    pub guess: GuessOptions,
+    /// Long side of the matching copy of each photo (see [`MatchImage`]).
+    pub match_long: u32,
+}
+
+impl FindProfile {
+    /// For machines where the segmenter runs on a graphics card or the neural engine.
+    pub fn full() -> Self {
+        Self {
+            sample: REPRESENTATIVE_CAP,
+            guess: GuessOptions::default(),
+            match_long: 1536,
+        }
+    }
+
+    /// For machines where the segmenter runs on the processor: one photo per round, guessed
+    /// at one scale.
+    pub fn light() -> Self {
+        Self {
+            sample: 1,
+            guess: GuessOptions::light(),
+            match_long: 1536,
+        }
+    }
+}
+
 /// The batch layers of a set: for each upright photo size whose group got one, the mask of
 /// the mark stamped at the same place on every photo, and the set's own edges of that mark.
 #[derive(Debug, Clone, Default)]
@@ -816,6 +849,13 @@ impl PositionPrior {
     /// The template the saved position is scored with.
     pub fn scored(&self) -> &WatermarkTemplate {
         &self.scored
+    }
+
+    /// Whether the set backs the saved position (the search is skipped where the position
+    /// scores well). For tests and timings.
+    #[doc(hidden)]
+    pub fn backed(&self) -> bool {
+        self.backed
     }
 
     /// Whether, without support, the score at the saved position may still place a photo there
