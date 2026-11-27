@@ -52,6 +52,16 @@ describe('finding store', () => {
     expect(finding.groups).toEqual([{ number: 1, photos: 14 }]);
   });
 
+  it('loadingFractionShowsUntilTheFirstFindingEvent', () => {
+    startFinding();
+    expect(finding.loading).toBe(0);
+    onEvent({ phase: 'loadingModels', fraction: 0.4, which: 'finder' });
+    expect(finding.loading).toBe(0.4);
+    onEvent({ phase: 'finding', fraction: 0.1, groups: [], left: 8, revision: 0 });
+    expect(finding.loading).toBeNull();
+    finish(report());
+  });
+
   it('anErrorEndsItWithoutAClosingEvent', async () => {
     const done = startFinding();
     onEvent({ phase: 'finding', fraction: 0.3, groups: [], left: 8, revision: 1 });

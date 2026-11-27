@@ -10,6 +10,7 @@
   import CheckAll from './screens/CheckAll.svelte';
   import CheckWatermark from './screens/CheckWatermark.svelte';
   import Done from './screens/Done.svelte';
+  import FindingWatermarks from './screens/FindingWatermarks.svelte';
   import Remove from './screens/Remove.svelte';
   import SavedWatermarks from './screens/SavedWatermarks.svelte';
   import Settings from './screens/Settings.svelte';
@@ -52,6 +53,9 @@
     {/if}
     {#if wizard.screen === 'add'}
       <AddPhotos {wizard} />
+    {/if}
+    {#if wizard.screen === 'finding'}
+      <FindingWatermarks {wizard} />
     {/if}
     {#if wizard.screen === 'check'}
       <CheckWatermark {wizard} />

@@ -12,6 +12,8 @@ export const finding = $state({
   /** From the start of the call to its end, however it ends. */
   running: false,
   fraction: 0,
+  /** How far the models are loaded (0 to 1) from the start of a call until its first finding event; null otherwise. */
+  loading: null as number | null,
   groups: [] as GroupCount[],
   /** New photos in no group yet. */
   left: 0,
@@ -39,8 +41,14 @@ export function startFinding(): Promise<FindReport> {
   if (finding.running) return Promise.reject(new Error('Finding already runs.'));
   resetFinding();
   finding.running = true;
+  finding.loading = 0;
   const call = findGroups((e) => {
+    if (e.phase === 'loadingModels') {
+      finding.loading = e.fraction;
+      return;
+    }
     if (e.phase !== 'finding') return;
+    finding.loading = null;
     finding.fraction = e.fraction;
     finding.groups = e.groups;
     finding.left = e.left;
@@ -80,6 +88,7 @@ export function closeNote(): void {
 /** Back to nothing found: for a new set and for tests. A running call still owns `running`. */
 export function resetFinding(): void {
   finding.fraction = 0;
+  finding.loading = null;
   finding.groups = [];
   finding.left = 0;
   finding.revision = 0;
