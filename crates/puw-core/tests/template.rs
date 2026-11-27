@@ -1331,3 +1331,62 @@ fn cheap_miss_on_photos_without_it() {
     assert_eq!(all, 6);
     eprintln!("{cheap} of {all} below COARSE_REJECT {COARSE_REJECT}");
 }
+
+/// Photos the template's coarse score turns away (`coarse_best` below `COARSE_REJECT`): the
+/// `styles` 02 and 03 drawings on the `negative` photos. Each ends `NotFound` with the fast
+/// path's confidence (golden values recorded with the cut in place; the test fails with
+/// `COARSE_REJECT` at 0, where the full search gives other confidences).
+#[test]
+fn coarse_reject_cuts_the_search_short() {
+    let synth = common::synth_dir();
+    let (styles, negative) = (synth.join("styles"), synth.join("negative"));
+    let (mut cut, mut bad) = (0, Vec::new());
+    for tn in ["02_tiled_text", "03_overlay_lines"] {
+        let img = rgb(&styles, "marked", tn);
+        let t = build_template(&img, &gt(&styles, tn));
+        for n in names(&negative) {
+            let photo = rgb(&negative, "marked", &n);
+            let c = coarse(&t, &photo);
+            if c >= COARSE_REJECT {
+                continue;
+            }
+            let r = find(&t, &photo);
+            eprintln!(
+                "{tn} on negative {n}: coarse {c:.3} conf {:.5}",
+                r.confidence
+            );
+            assert_eq!(r.status, MatchStatus::NotFound, "{tn} on {n}");
+            assert!(r.mask.pixels().all(|p| p.0[0] == 0));
+            let label = format!("{tn} on {n}");
+            let ok = COARSE_CUT_GOLDEN
+                .iter()
+                .any(|g| g.0 == label && (r.confidence - g.1).abs() <= 1e-3);
+            if !ok {
+                bad.push(format!("(\"{label}\", {:.5}),", r.confidence));
+            }
+            cut += 1;
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "rows not in the golden list:\n{}",
+        bad.join("\n")
+    );
+    assert_eq!(cut, COARSE_CUT_GOLDEN.len());
+}
+
+/// Row label and the fast path's confidence.
+#[rustfmt::skip]
+const COARSE_CUT_GOLDEN: &[(&str, f32)] = &[
+    ("02_tiled_text on 00", 0.05649),
+    ("02_tiled_text on 01", 0.08648),
+    ("02_tiled_text on 02", 0.06347),
+    ("02_tiled_text on 03", 0.07110),
+    ("02_tiled_text on 04", 0.07154),
+    ("02_tiled_text on 05", 0.07800),
+    ("03_overlay_lines on 00", 0.00000),
+    ("03_overlay_lines on 01", 0.00162),
+    ("03_overlay_lines on 03", 0.00000),
+    ("03_overlay_lines on 04", 0.00119),
+    ("03_overlay_lines on 05", 0.00238),
+];

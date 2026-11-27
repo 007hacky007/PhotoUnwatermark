@@ -224,6 +224,17 @@ fn guess_both(engine: &Engine, img: &image::RgbImage, opts: &GuessOptions) -> (M
     (g.mask, grown)
 }
 
+/// The grown guess `g` as a person cleans it: only what lies within twice the growth of the
+/// truth stays (the scene the guess took in is erased).
+fn cleaned(g: &Mask, truth: &Mask, opts: &GuessOptions) -> Mask {
+    let (w, h) = g.dimensions();
+    let near = mask::dilate(truth, 2 * mask::grow_for(w, h, opts.grow_frac));
+    Mask::from_fn(w, h, |x, y| {
+        let keep = g.get_pixel(x, y).0[0] != 0 && near.get_pixel(x, y).0[0] != 0;
+        image::Luma([if keep { 255 } else { 0 }])
+    })
+}
+
 /// Share of the truth's pixels the mask `m` covers.
 fn recall(m: &Mask, truth: &Mask) -> f32 {
     let (mut hit, mut all) = (0u64, 0u64);
@@ -240,7 +251,7 @@ fn recall(m: &Mask, truth: &Mask) -> f32 {
 /// `fixed`, `random`, `styles` and the logo photos; the share of `random`, `styles` and logo
 /// photos matched `Found` or `Unsure` at the true place (the placed drawing covers >= 50 % of the
 /// truth) with a drawing made of the
-/// profile's guess (`random` and the logo photos: the drawing of the first photo on the others;
+/// profile's guess, cleaned by the truth ([`cleaned`]) (`random` and the logo photos: the drawing of the first photo on the others;
 /// `styles`: each photo's own drawing on itself shifted by 40 px); and the `Found` count of the
 /// `fixed` drawing on the `negative` photos. Aggregates only:
 /// `PUW_MODELS_DIR=$PWD/models cargo test -p puw-core --release --test detect profile_recall -- --ignored --nocapture`.
@@ -321,7 +332,7 @@ fn profile_recall() {
             let (raw, g) = guess_both(engine, &img, opts);
             v.push(iou(&raw, &gt));
             match &first {
-                None => first = Some((img, g)),
+                None => first = Some((img, cleaned(&g, &gt, opts))),
                 Some((rimg, rg)) => {
                     let t = build_template(rimg, rg);
                     matched(0, &t, &img, &gt);
@@ -337,7 +348,7 @@ fn profile_recall() {
                 .to_luma8();
             let (raw, g) = guess_both(engine, &img, opts);
             v.push(iou(&raw, &gt));
-            let t = build_template(&img, &g);
+            let t = build_template(&img, &cleaned(&g, &gt, opts));
             matched(1, &t, &shift(&img, 40), &shift_mask(&gt, 40));
         }
         ious.push(("styles", v));
@@ -347,14 +358,16 @@ fn profile_recall() {
             let (raw, g) = guess_both(engine, img, opts);
             v.push(iou(&raw, truth));
             match &first {
-                None => first = Some(build_template(img, &g)),
+                None => first = Some(build_template(img, &cleaned(&g, truth, opts))),
                 Some(t) => matched(2, t, img, truth),
             }
         }
         ious.push(("logo", v));
+        let fixed_img = open("fixed", "marked", "00");
+        let fixed_truth = image::DynamicImage::ImageRgb8(open("fixed", "mask", "00")).to_luma8();
         let fixed_t = build_template(
-            &open("fixed", "marked", "00"),
-            &guess_both(engine, &open("fixed", "marked", "00"), opts).1,
+            &fixed_img,
+            &cleaned(&guess_both(engine, &fixed_img, opts).1, &fixed_truth, opts),
         );
         let false_found = names("negative")
             .iter()

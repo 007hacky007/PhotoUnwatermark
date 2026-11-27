@@ -1123,8 +1123,13 @@ path's, the search being cut short); that row is re-recorded. None of the `negat
 changes, and `cheap_miss_on_photos_without_it` found 0 of the 6 `negative` photos below the
 constant with the `fixed` template (coarse 0.30-0.36), not the 4 the brief expected: a faint
 `fixed` mark scores at its true place (0.25-0.40) about as high as a photo without it. The
-count is printed, not asserted. On the real set the cut is large (see the cost tables: the miss
-row).
+count is printed, not asserted. The cut itself is pinned by `coarse_reject_cuts_the_search_short`
+(the `styles` 02 and 03 drawings on the `negative` photos: coarse 0.03-0.19, 11 rows, each
+`NotFound` with the fast path's confidence 0.00-0.09; the test fails with the constant at 0).
+
+On the real set (`real_finding_costs`, full profile, photos without the watermark: set-b's drawing
+on the 8 set-a photos and set-a's drawing on set-b, 9 searches, load average 8-9) the miss row is
+0.571 s per photo with `COARSE_REJECT` at 0 and 0.267 s with 0.20.
 
 ### Recall of the profiles (`profile_recall`, ignored test in `tests/detect.rs`)
 
@@ -1136,11 +1141,17 @@ First guess of `guess_single` against the truth (IoU of the raw guess mask), mea
 | `light()` (scale 1280, 1 vote) | 0.337 / 0.203 | 0.439 / 0.269 | 0.423 / 0.198 | 0.189 / 0.085 |
 
 Matched `Found` or `Unsure` at the true place (the placed drawing covers at least half of the
-truth) with the drawing made of the profile's grown guess, uncleaned: `full()` `random` 0 of 11,
-`styles` 2 of 5, logo photos 1 of 3; `light()` 0 of 11, 2 of 5, 0 of 3. This measure is weak: the
-uncleaned guess takes in scene that the person erases in the app. False `Found` on the 6
-`negative` photos with the `fixed` drawing: 0 for both profiles. The light first guess is looser
-(its IoU is lower on every set) and finds the mark of `fixed/00` with IoU 0.41 (`light_guess_runs_one_scale`).
+truth), with the profile's grown guess cleaned by the truth (only what lies within twice the
+growth of the truth stays, as a person erasing the scene would leave it): `random` 10 of 11,
+`styles` 2 of 5, logo photos 3 of 3, for `full()` and for `light()` alike. False `Found` on the 6
+`negative` photos with the `fixed` drawing: 0 for both. So once the drawing is cleaned, light finds
+the same photos as full; what it loses is the tightness of the first guess (IoU above: `fixed`
+0.59 -> 0.34, logo photos 0.53 -> 0.19, minimum 0.085), which the person pays for in erasing. Under
+the brief's gate (no false `Found`, recall at the true place) light passes; if that looseness is
+not acceptable for the processor-only machines, the setting to try is a second scale, e.g.
+`long_sides: [768, 1280]` with one vote (double the segmenter runs of light, still a third fewer
+than full), measured with this test before it is adopted. The light first guess still finds the
+mark of `fixed/00` with IoU 0.41 (`light_guess_runs_one_scale`).
 `default_guess_is_unchanged` holds the default guess of `fixed/00` (coverage 0.01593,
 confidence 0.958).
 
