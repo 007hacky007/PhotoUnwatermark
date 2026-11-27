@@ -53,7 +53,8 @@ Problems they hit with the current build:
 ## Anti-goals (failure even if it works)
 
 - A photo marked found with the drawing in the wrong place, or on a photo without the watermark, without the person
-  being shown it. Unsure must be visible and must be looked at before cleaning.
+  being shown it. Unsure must be visible; only a "?" must be looked at before cleaning (a yellow check is cleaned
+  unless the person changes it).
 - The first guess on every photo. On a Windows PC without a usable graphics card it costs 40-55 s per photo (hours for
   200 photos). The first guess runs only on small samples (see "How the groups are made").
 - Photos silently dropped: every photo ends in a group or in "Not grouped", and every count on screen adds up.
@@ -136,8 +137,12 @@ Layout (mockup groups-board.html): the editor on top, rows below.
 - **Rows.** One row per group, in creation order, then "Not grouped", then a dashed row "Drop photos here to start
   a new group". Each group row's label shows a small picture of the group's drawing, "Group N", the photo count and
   whether it has a drawing yet. Groups made from a saved watermark carry its name.
-- **Thumbnails** in a group row show the group's drawing on the photo. Unsure photos carry a "?" badge. Not grouped
-  photos show no drawing.
+- **Thumbnails** in a group row show the group's drawing on the photo. Three marks of confidence (owner, 2026-11-27):
+  a green check where matching is sure; a **yellow check** where matching is unsure but placed the whole drawing at the
+  group's shared spot (likely right, worth a glance, never blocks and is cleaned like a green one); a **"?"** where
+  the app knows it guessed or moved the drawing: unsure at another spot, pieces found apart, a one-photo group from a lone guess, and a photo dropped by hand where
+  matching did not find the watermark. The row label counts yellow checks ("6 worth a glance"). Not grouped photos
+  show no drawing.
 - **The editor** shows the current group (click a row to make it current) on one of its photos (click a thumbnail to
   show it). Banner: "Group N: one drawing for all K photos in this row. Painting on any of them changes it on every
   one of them." Tools: Hand (the pan tool, today called Move; key H), Brush, Eraser, Rectangle, Undo/Redo, zoom, Fit,
@@ -204,8 +209,9 @@ edited gets no row; an edited one offers "<saved name> (edited)").
   this photo" or by dragging the photo out. It is never shown as found.
 - A photo is in at most one group or in "Not grouped".
 - Group numbers are 1, 2, 3 in creation order and never reused within a set.
-- Unsure photos are never cleaned without the person having looked: a "?" is settled by showing that photo in the
-  editor or by dragging it.
+- A "?" photo is never cleaned without the person having looked: it is settled by showing that photo in the editor
+  or by dragging it. A yellow check needs no look; it turns green when shown in the editor or dragged. Owner's reason:
+  if most photos needed a look, people would click through without looking.
 - **Editing never re-sorts photos.** Painting or moving changes the shape or spots only; membership, spots found by
   matching and settled "?" stay as they are. More matching runs only when the person asks ("Look for this watermark
   in the N not grouped photos"), and it only adds photos from "Not grouped" (with their own spots); it never moves a
@@ -280,7 +286,9 @@ docs/notes as aggregates.
    tools: this photo, all photos.
 4. Saved watermarks are tried automatically first and offered in "Copy drawing from..."; the "Use for these photos"
    button and the Add photos offer go away.
-5. Unsure photos block moving to step 4 until looked at or dragged; not grouped photos do not block.
+5. "?" photos block moving to step 4 until looked at or dragged; yellow checks and not grouped photos do not block
+   (owner, 2026-11-27: matching unsure at the shared spot is a yellow check, not a "?"; unsure at another spot
+   stays a "?", since that is where wrong places came from).
 6. "Look for this watermark in the not grouped photos" exists per group.
 7. Copy drawing resizes keeping proportions by default (Shift for free).
 8. Editing never re-sorts photos; extra matching only on request and only from "Not grouped".
