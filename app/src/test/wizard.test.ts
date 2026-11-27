@@ -1,6 +1,7 @@
 import { render } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import ProgressLine from '../lib/components/ProgressLine.svelte';
+import { finding } from '../lib/finding.svelte';
 import { createWizard, sameSet } from '../lib/wizard.svelte';
 import { assertPlainText } from './plainText';
 
@@ -18,13 +19,41 @@ describe('wizard', () => {
       w.go(s);
       return w.step;
     });
-    expect(steps).toEqual([1, 2, 3, 4, 5]);
+    expect(steps).toEqual([1, 3, 3, 5, 6]);
     w.go('settings');
     expect(w.step).toBeNull();
     w.go('saved');
     expect(w.step).toBeNull();
     w.go('about');
     expect(w.step).toBeNull();
+  });
+
+  it('sixSteps', () => {
+    const w = createWizard();
+    const steps = (['add', 'finding', 'board', 'choose', 'remove', 'done'] as const).map((s) => {
+      w.go(s);
+      return w.step;
+    });
+    expect(steps).toEqual([1, 2, 3, 4, 5, 6]);
+    // The old screens count as the board until they go.
+    w.go('check');
+    expect(w.step).toBe(3);
+    w.go('checkAll');
+    expect(w.step).toBe(3);
+  });
+
+  it('restartClearsTheBoardFields', () => {
+    const w = createWizard();
+    expect(w.shown).toEqual({ group: null, photo: null });
+    w.go('board');
+    w.shown = { group: 2, photo: 7 };
+    finding.groups = [{ number: 1, photos: 3 }];
+    finding.note = 'done';
+    w.restart();
+    expect(w.shown).toEqual({ group: null, photo: null });
+    expect(finding.groups).toEqual([]);
+    expect(finding.note).toBeNull();
+    expect(w.screen).toBe('add');
   });
 
   it('sameSetNeedsTheSamePhotos', () => {
@@ -219,11 +248,11 @@ describe('wizard', () => {
   it('progressLineMarksDoneSteps', () => {
     const { container } = render(ProgressLine, { step: 3 });
     const items = [...container.querySelectorAll('li')];
-    expect(items.map((li) => li.dataset.state)).toEqual(['done', 'done', 'current', 'todo', 'todo']);
+    expect(items.map((li) => li.dataset.state)).toEqual(['done', 'done', 'current', 'todo', 'todo', 'todo']);
     expect(items[2].getAttribute('aria-current')).toBe('step');
     expect(items.filter((li) => li.hasAttribute('aria-current'))).toHaveLength(1);
     expect(container.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      '1 Add photos > 2 Check the watermark > 3 Check all photos > 4 Remove > 5 Done',
+      '1 Add photos > 2 Finding watermarks > 3 Check the groups > 4 Choose photos to clean > 5 Remove > 6 Done',
     );
     assertPlainText(container);
   });

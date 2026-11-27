@@ -4,6 +4,17 @@ import { assertPlainText, plainTextProblems } from './plainText';
 
 /** Sample arguments for the functions that do not take numbers or names. */
 const SAMPLES: Record<string, unknown[][]> = {
+  'copy.finding.line': [
+    [[], 0],
+    [[{ number: 1, photos: 1 }], 0],
+    [[{ number: 1, photos: 140 }, { number: 2, photos: 52 }], 38],
+  ],
+  'copy.finding.strip': [
+    [[], 5],
+    [[{ number: 1, photos: 1 }], 0],
+    [[{ number: 1, photos: 140 }, { number: 2, photos: 52 }], 38],
+  ],
+  'copy.board.needDrawing': [[[2]], [[2, 3]]],
   'copy.groups.line': [
     [[], 1],
     [[{ number: 1, photos: 1 }], 0],
@@ -43,9 +54,122 @@ describe('copy', () => {
     }
   });
 
+  it('exactBoardCopy', () => {
+    const a = copy.addPhotos;
+    expect(a.heading).toBe('Add every photo you have with this watermark');
+    expect(a.intro).toBe(
+      'Also the ones you do not want cleaned. The app learns what the watermark looks like by comparing photos: the more photos with the same watermark, the better it finds it. You pick which photos to clean in step 4.',
+    );
+    expect(a.sizeNote).toBe('Photos are compared only with photos of the same size.');
+    expect(a.sizeLabel(6000, 4000, 12)).toBe('6000 x 4000: 12 photos');
+    expect(a.sizeLabel(6000, 4000, 1)).toBe('6000 x 4000: 1 photo');
+    expect(a.verdict.tooFew(3)).toBe('Too few to compare. Add 3 more.');
+    expect(a.verdict.start(5)).toBe('Enough to start. Add 5 more for good results.');
+    expect([a.verdict.good, a.verdict.veryGood]).toEqual(['Good', 'Very good']);
+    expect([a.findWatermarks, a.backToGroups]).toEqual(['Find watermarks', 'Back to the groups']);
+
+    const f = copy.finding;
+    const two = [
+      { number: 1, photos: 140 },
+      { number: 2, photos: 52 },
+    ];
+    expect(f.title).toBe('Finding watermarks');
+    expect(f.line(two, 38)).toBe(
+      'Found 2 watermarks so far. Group 1: 140 photos. Group 2: 52 photos. Still looking at 38 photos.',
+    );
+    expect(f.line([], 0)).toBe('No watermark found yet.');
+    expect(f.line([], 4)).toBe('No watermark found yet. Still looking at 4 photos.');
+    expect(f.line([{ number: 1, photos: 1 }], 0)).toBe('Found 1 watermark so far. Group 1: 1 photo.');
+    expect(f.findFailed).toBe('The watermarks could not be found.');
+    expect(f.strip(two, 38)).toBe(
+      'Finding watermarks: found 2 so far. Group 1: 140 photos. Group 2: 52 photos. Still looking at 38 photos.',
+    );
+    expect(f.strip([], 3)).toBe('Finding watermarks: none found yet. Still looking at 3 photos.');
+    expect(f.stopLooking).toBe('Stop looking');
+    expect(f.done(3, 12)).toBe('Finding done: 3 groups, 12 photos not grouped.');
+    expect(f.done(1, 1)).toBe('Finding done: 1 group, 1 photo not grouped.');
+    expect(f.done(3, 0)).toBe('Finding done: 3 groups.');
+    expect(f.waiting).toBe('Waiting for the search to finish');
+
+    const b = copy.board;
+    expect(b.banner(2, 5)).toBe(
+      'Group 2: one drawing for all 5 photos in this row. Painting on any of them changes it on every one of them.',
+    );
+    expect(b.banner(2, 1)).toBe('Group 2: one drawing for the photo in this row.');
+    expect(b.groupLabel(2)).toBe('Group 2');
+    expect(b.groupLabel(2, null)).toBe('Group 2');
+    expect(b.groupLabel(2, 'Studio')).toBe('Group 2: Studio');
+    expect([b.hasDrawing, b.noDrawing, b.notGrouped, b.newGroupRow, b.unsure]).toEqual([
+      'Has a drawing',
+      'No drawing yet',
+      'Not grouped',
+      'Drop photos here to start a new group',
+      '?',
+    ]);
+    expect(b.unsureLabel).toBe('Not sure the watermark is here. Click to look.');
+    expect([b.moved, b.putBack]).toEqual(['moved by you', 'Put it back where it was found']);
+    expect(b.likely(3)).toBe('3 worth a glance');
+    expect(b.likelyTip).toBe('Probably right. Worth a glance.');
+    expect([b.moveThis, b.moveAll]).toEqual(['Move drawing on this photo', 'Move drawing on all photos']);
+    expect(b.boxHint).toBe(
+      'Drag inside the box to move it, a corner to resize (hold Shift to stretch), the round handle to turn.',
+    );
+    expect([b.copyFrom, b.copyAdd, b.copyCancel, b.preview]).toEqual([
+      'Copy drawing from...',
+      "Add to this group's drawing",
+      'Cancel',
+      'Preview on this photo',
+    ]);
+    expect(b.copySaved('Studio')).toBe('Saved: Studio');
+    expect(b.lookFor(38)).toBe('Look for this watermark in the 38 not grouped photos');
+    expect(b.lookFor(1)).toBe('Look for this watermark in the 1 not grouped photo');
+    expect(b.looking(4, 38)).toBe('Looking in the not grouped photos... 4 of 38');
+    expect(b.lookFound(3)).toBe('3 photos added to this group.');
+    expect(b.lookFound(1)).toBe('1 photo added to this group.');
+    expect(b.lookFound(0)).toBe('No more photos found.');
+    expect([b.moveTo, b.moveToNew, b.undo, b.addMore, b.next]).toEqual([
+      'Move to group...',
+      'A new group',
+      'Undo move',
+      'Add more photos',
+      'Next: choose photos to clean',
+    ]);
+    expect(b.selected(2)).toBe('2 photos selected');
+    expect(b.needLook(3)).toBe('3 photos with a ? need a look: click them or drag them out.');
+    expect(b.needLook(1)).toBe('1 photo with a ? needs a look: click it or drag it out.');
+    expect(b.needDrawing([2])).toBe('Group 2 has no drawing yet: paint the watermark on one of its photos.');
+    expect(b.needDrawing([2, 3])).toBe(
+      'Groups 2, 3 have no drawing yet: paint the watermark on one of their photos.',
+    );
+    expect(b.capped(6)).toBe('The search stopped after 6 rounds. Photos it did not reach are in Not grouped.');
+    expect(b.stopped).toBe('Finding was stopped. Photos it did not reach are in Not grouped.');
+    expect(b.notGroupedPhoto).toBe(
+      'This photo is in no group. Drag it into a group, or onto the new group row, to paint its watermark.',
+    );
+    expect(b.emptyGroup).toBe('This group has no photos yet. Drag photos here.');
+    expect([b.loadFailed, b.moveFailed, b.shapeFailed, b.lookFailed]).toEqual([
+      'The groups could not be shown.',
+      'The photos could not be moved.',
+      'The drawing could not be kept.',
+      'The watermark could not be looked for.',
+    ]);
+
+    const c = copy.choose;
+    expect(c.heading).toBe('Which photos should be cleaned?');
+    expect(c.intro).toBe('Photos you do not pick were still used to find the watermark; they are left as they are.');
+    expect(c.picked(3, 10)).toBe('3 of 10 picked');
+    expect([c.pickAll, c.pickNone]).toEqual(['Pick all', 'Pick none']);
+    expect(c.pickOne('a.jpg')).toBe('Pick a.jpg');
+    expect(c.notGrouped(4)).toBe('Not grouped: 4 photos, not cleaned. Back to put them in a group.');
+    expect(c.clean(1)).toBe('Clean 1 photo');
+    expect(c.clean(8)).toBe('Clean 8 photos');
+  });
+
   it('exactSpecCopy', () => {
     const line = copy.steps.map((s, i) => `${i + 1} ${s}`).join(' > ');
-    expect(line).toBe('1 Add photos > 2 Check the watermark > 3 Check all photos > 4 Remove > 5 Done');
+    expect(line).toBe(
+      '1 Add photos > 2 Finding watermarks > 3 Check the groups > 4 Choose photos to clean > 5 Remove > 6 Done',
+    );
     expect(copy.checkWatermark.help).toBe(
       'We found the watermark and painted it red. Use the Brush to paint over anything we missed and the Eraser to clean up anything that is not watermark.',
     );

@@ -1,11 +1,15 @@
 // Which screen the app shows, and the way back. State the screens share lives here, so going
 // back never loses work.
 
+import { resetFinding } from './finding.svelte';
 import type { DetectOutcome, PhotoId, RemoveReport } from './types';
 
 export type Screen =
   | 'welcome'
   | 'add'
+  | 'finding'
+  | 'board'
+  | 'choose'
   | 'check'
   | 'checkAll'
   | 'remove'
@@ -14,14 +18,18 @@ export type Screen =
   | 'settings'
   | 'about';
 
-/** The wizard step of each screen (1-5), or null for screens outside the steps. */
+/** The wizard step of each screen (1-6), or null for screens outside the steps. */
 const STEPS: Record<Screen, number | null> = {
   welcome: null,
   add: 1,
-  check: 2,
+  finding: 2,
+  board: 3,
+  choose: 4,
+  // The old screens count as the board until Task 14 removes them.
+  check: 3,
   checkAll: 3,
-  remove: 4,
-  done: 5,
+  remove: 5,
+  done: 6,
   saved: null,
   settings: null,
   about: null,
@@ -56,6 +64,8 @@ export class Wizard {
   resultIndex = $state(0);
   /** The groups whose watermark step 5 saved. */
   savedGroups: number[] = $state([]);
+  /** What the board shows: the group whose row is open and the photo in the editor. */
+  shown: { group: number | null; photo: PhotoId | null } = $state({ group: null, photo: null });
   #history: Screen[] = $state([]);
 
   get step(): number | null {
@@ -139,6 +149,8 @@ export class Wizard {
     this.savedGroups = [];
     this.report = null;
     this.resultIndex = 0;
+    this.shown = { group: null, photo: null };
+    resetFinding();
     this.#history = [];
     this.screen = 'add';
   }

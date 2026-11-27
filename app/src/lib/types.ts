@@ -8,6 +8,8 @@ export interface UserError {
   details: string;
   /** Files the app downloaded are missing: offer the download again. */
   missingData?: boolean;
+  /** The job was refused because finding runs in the background: wait for it. */
+  findingRuns?: boolean;
 }
 
 export interface AppStatus {
@@ -41,7 +43,14 @@ export type ProgressEvent =
       secondsLeft: number | null;
     }
   | { phase: 'preview'; fraction: number }
-  | { phase: 'fellBackToProcessor'; reason: string };
+  | { phase: 'fellBackToProcessor'; reason: string }
+  | { phase: 'finding'; fraction: number; groups: GroupCount[]; left: number; revision: number };
+
+/** A group and how many photos it holds, for the live line of the finding. */
+export interface GroupCount {
+  number: number;
+  photos: number;
+}
 
 /** Why a photo cannot be used: it is no longer there, or it cannot be opened. */
 export type PhotoProblem = 'gone' | 'damaged';
@@ -183,6 +192,9 @@ export interface SavedInfo {
   name: string;
   /** When it was saved (RFC 3339, UTC). */
   created: string;
+  /** The size of the watermark's edit image: what its drawing is at. */
+  width: number;
+  height: number;
 }
 
 export type OutputRule = { nextToOriginals: { folderName: string } } | { folder: { path: string } };
@@ -198,7 +210,16 @@ export interface Settings {
 }
 
 /** The pictures the `puw` protocol serves. */
-export type ImageRoute = 'thumb' | 'grid' | 'edit' | 'preview' | 'original' | 'result' | 'saved';
+export type ImageRoute =
+  | 'thumb'
+  | 'grid'
+  | 'edit'
+  | 'preview'
+  | 'original'
+  | 'result'
+  | 'saved'
+  | 'board'
+  | 'shape';
 
 /** What the device chip shows: graphics card, processor, or nothing loaded yet. */
 export type DeviceState = 'gpu' | 'cpu' | 'notStarted';
@@ -213,4 +234,76 @@ export interface DeviceStatus {
   /** The raw text for "Show details". */
   details: string | null;
   fixes: DeviceFix[];
+}
+
+// The groups board
+
+/** Maps (x, y) to (a x + b y + c, d x + e y + f). */
+export interface Spot {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+/** Where photos go when they are moved by hand. */
+export type MoveTo = { group: number } | 'notGrouped' | 'newGroup';
+
+export interface FrameSize {
+  width: number;
+  height: number;
+}
+
+export interface BoardPhoto {
+  id: PhotoId;
+  /** Shown with a "?": not sure the watermark is here. */
+  unsure: boolean;
+  /** A yellow check: probably right, worth a glance. */
+  likely: boolean;
+  /** Placed by the person. */
+  moved: boolean;
+  picked: boolean;
+  /** From the frame's edit image to this photo's edit image. */
+  spot: Spot;
+}
+
+export interface BoardGroup {
+  number: number;
+  savedName: string | null;
+  edited: boolean;
+  hasDrawing: boolean;
+  canSave: boolean;
+  /** Yellow checks. */
+  likely: number;
+  /** The frame's edit size. */
+  frame: FrameSize;
+  photos: BoardPhoto[];
+}
+
+export interface BoardState {
+  groups: BoardGroup[];
+  notGrouped: PhotoId[];
+  /** New photos in no group while finding runs. */
+  stillLooking: PhotoId[];
+  unreadable: PhotoId[];
+  current: number | null;
+  canUndo: boolean;
+  /** Members with a "?". */
+  unsure: number;
+  /** Listed groups with photos and an empty shape. */
+  noDrawing: number[];
+  finding: boolean;
+  revision: number;
+}
+
+/** How a finding went. */
+export interface FindReport {
+  /** Stopped by the person; the groups and photos found so far stay. */
+  stopped: boolean;
+  /** The search stopped at its round limit with photos left. */
+  capped: boolean;
+  rounds: number;
+  newGroups: number;
 }

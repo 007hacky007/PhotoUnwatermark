@@ -16,10 +16,13 @@ import type {
   DeviceFix,
   DeviceStatus,
   DownloadProgress,
+  BoardState,
   EditSize,
+  FindReport,
   GroupsState,
   ImageRoute,
   MatchSummary,
+  MoveTo,
   OutputCheck,
   PhotoId,
   PhotoInfo,
@@ -28,6 +31,7 @@ import type {
   RemoveReport,
   SavedInfo,
   Settings,
+  Spot,
   StripPlacement,
   Suggestion,
 } from './types';
@@ -226,6 +230,62 @@ export async function onQuitRequested(onQuit: () => void): Promise<() => void> {
 
 /** Closes the window (and so the app) without asking. */
 export const closeWindow = () => getCurrentWindow().destroy();
+
+// The groups board
+
+/** Finds the groups in the background; its events keep coming after the screen is gone. */
+export const findGroups = (onEvent: (e: ProgressEvent) => void) =>
+  job((t) => invoke<FindReport>('find_groups', { onEvent: channel(onEvent), job: t }));
+
+/** Looks for group `group`'s watermark in the photos in no group; resolves with how many it added. */
+export const lookForMore = (group: number, onEvent: (e: ProgressEvent) => void) =>
+  job((t) => invoke<number>('look_for_more', { group, onEvent: channel(onEvent), job: t }));
+
+export const clearBoard = () => job((t) => invoke<void>('clear_board', { job: t }));
+
+/** Cleans the picked photos of every group. */
+export const clean = (onEvent: (e: ProgressEvent) => void) =>
+  job((t) => invoke<RemoveReport>('clean', { onEvent: channel(onEvent), job: t }));
+
+export const boardState = () => invoke<BoardState>('board');
+
+export const setCurrent = (group: number | null) => invoke<void>('set_current', { group });
+
+/** The person looked at photo `id` in the editor. */
+export const showPhoto = (id: PhotoId) => invoke<void>('show_photo', { id });
+
+/** Moves photos by hand; resolves with the new group's number for a move to a new group. */
+export const movePhotos = (ids: PhotoId[], to: MoveTo) => invoke<number | null>('move_photos', { ids, to });
+
+/** Takes back the last move; false when there is none. */
+export const undoMove = () => invoke<boolean>('undo_move');
+
+/** Group `group`'s drawing at its frame's edit size: one byte per pixel (0 or 255). */
+export async function getShape(group: number): Promise<Uint8Array> {
+  return new Uint8Array(await invoke<ArrayBuffer>('group_shape', { group }));
+}
+
+/** Hands the drawing the editor shows to the app (the frame's edit size; non-zero bytes are set). */
+export const putShape = (group: number, width: number, height: number, area: Uint8Array) =>
+  invoke<void>('put_shape', area, {
+    headers: { 'x-group': String(group), 'x-width': String(width), 'x-height': String(height) },
+  });
+
+export const setSpot = (group: number, id: PhotoId, spot: Spot) => invoke<void>('set_spot', { group, id, spot });
+
+export const moveAll = (group: number, delta: Spot) => invoke<void>('move_all', { group, delta });
+
+export const resetSpot = (group: number, id: PhotoId) => invoke<void>('reset_spot', { group, id });
+
+export const setPicked = (ids: PhotoId[], picked: boolean) => invoke<void>('set_picked', { ids, picked });
+
+/** Saves group `group`'s watermark under `name` and returns its id. */
+export const saveGroup = (group: number, name: string) =>
+  job((t) => invoke<string>('save_group', { group, name, job: t }));
+
+/** A saved watermark's drawing at its edit size (`width` x `height` of its `SavedInfo`). */
+export const getSavedShape = (id: string) =>
+  job(async (t) => new Uint8Array(await invoke<ArrayBuffer>('saved_shape', { id, job: t })));
 
 // Saved watermarks
 

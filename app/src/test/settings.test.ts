@@ -272,7 +272,7 @@ describe('Settings', () => {
   });
 });
 
-const saved = (id: string, name: string): SavedInfo => ({ id, name, created: '2026-11-20T10:00:00Z' });
+const saved = (id: string, name: string): SavedInfo => ({ id, name, created: '2026-11-20T10:00:00Z', width: 96, height: 64 });
 
 async function openSaved(list: SavedInfo[], wizard = createWizard()) {
   listSaved.mockResolvedValue(list);

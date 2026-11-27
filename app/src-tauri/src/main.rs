@@ -136,6 +136,23 @@ fn main() {
             commands::set_settings,
             commands::device_status,
             commands::device_fix,
+            commands::find_groups,
+            commands::look_for_more,
+            commands::clear_board,
+            commands::clean,
+            commands::save_group,
+            commands::board,
+            commands::set_current,
+            commands::show_photo,
+            commands::move_photos,
+            commands::undo_move,
+            commands::group_shape,
+            commands::saved_shape,
+            commands::put_shape,
+            commands::set_spot,
+            commands::move_all,
+            commands::reset_spot,
+            commands::set_picked,
         ])
         .build(tauri::generate_context!())
         .expect("error while running PhotoUnwatermark")

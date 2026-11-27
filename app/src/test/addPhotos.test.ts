@@ -397,7 +397,7 @@ describe('Add photos', () => {
     let taken: () => void = () => {};
     cancelJob.mockImplementation(() => new Promise<void>((r) => (taken = r)));
     const { wizard } = await checkRunning();
-    vi.mocked(api.listSaved).mockResolvedValue([{ id: 's1', name: 'Studio', created: '2026-11-20T10:00:00Z' }]);
+    vi.mocked(api.listSaved).mockResolvedValue([{ id: 's1', name: 'Studio', created: '2026-11-20T10:00:00Z', width: 96, height: 64 }]);
     await fireEvent.click(screen.getByRole('button', { name: copy.addPhotos.savedWatermarks }));
     await waitFor(() => expect(cancelJob).toHaveBeenCalledTimes(1));
     // The next screen waits until the check's stop is taken.
@@ -412,7 +412,7 @@ describe('Add photos', () => {
   it('savedLinkWithoutPhotosManages', async () => {
     const { wizard } = await start();
     wizard.savedMode = 'choose';
-    vi.mocked(api.listSaved).mockResolvedValue([{ id: 's1', name: 'Studio', created: '2026-11-20T10:00:00Z' }]);
+    vi.mocked(api.listSaved).mockResolvedValue([{ id: 's1', name: 'Studio', created: '2026-11-20T10:00:00Z', width: 96, height: 64 }]);
     await fireEvent.click(screen.getByRole('button', { name: copy.addPhotos.savedWatermarks }));
     await waitFor(() => expect(wizard.screen).toBe('saved'));
     expect(wizard.savedMode).toBe('manage');
@@ -423,7 +423,7 @@ describe('Add photos', () => {
 
   it('noBannedWordsRenderedWithTheUseButton', async () => {
     const { container } = await start([photo(1)]);
-    vi.mocked(api.listSaved).mockResolvedValue([{ id: 's1', name: 'Studio', created: '2026-11-20T10:00:00Z' }]);
+    vi.mocked(api.listSaved).mockResolvedValue([{ id: 's1', name: 'Studio', created: '2026-11-20T10:00:00Z', width: 96, height: 64 }]);
     await fireEvent.click(screen.getByRole('button', { name: copy.addPhotos.savedWatermarks }));
     await screen.findByRole('button', { name: copy.saved.useOne('Studio') });
     assertPlainText(container);

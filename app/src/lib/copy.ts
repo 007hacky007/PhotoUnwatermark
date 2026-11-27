@@ -1,6 +1,8 @@
 // Every sentence, label and button text the app shows. Keep to plain words: no jargon
 // (see src/test/plainText.ts), hyphen-minus only; the arrow → and "..." are fine.
 
+import type { GroupCount } from './types';
+
 /** The whole model download, in megabytes (1 MB = 1,000,000 bytes). Matches the welcome text. */
 export const DOWNLOAD_MEGABYTES = 690;
 
@@ -8,10 +10,17 @@ const photos = (n: number) => `${n} ${n === 1 ? 'photo' : 'photos'}`;
 /** "38 photos have no group yet." */
 const noGroupYet = (n: number) => `${photos(n)} ${n === 1 ? 'has' : 'have'} no group yet.`;
 
+/** "Group 1: 140 photos. Group 2: 52 photos. Still looking at 38 photos." (the last when left > 0) */
+const groupSentences = (list: readonly GroupCount[], left: number): string[] => {
+  const parts = list.map((g) => `Group ${g.number}: ${photos(g.photos)}.`);
+  if (left > 0) parts.push(`Still looking at ${photos(left)}.`);
+  return parts;
+};
+
 export const copy = {
   appName: 'PhotoUnwatermark',
   /** The progress line: "1 Add photos > 2 Check the watermark > ...". */
-  steps: ['Add photos', 'Check the watermark', 'Check all photos', 'Remove', 'Done'],
+  steps: ['Add photos', 'Finding watermarks', 'Check the groups', 'Choose photos to clean', 'Remove', 'Done'],
   common: {
     /** When files the app downloaded are missing: back to the download. */
     downloadAgain: 'Download again',
@@ -119,6 +128,19 @@ export const copy = {
     remover: 'Getting the watermark remover ready...',
   },
   addPhotos: {
+    heading: 'Add every photo you have with this watermark',
+    intro:
+      'Also the ones you do not want cleaned. The app learns what the watermark looks like by comparing photos: the more photos with the same watermark, the better it finds it. You pick which photos to clean in step 4.',
+    sizeNote: 'Photos are compared only with photos of the same size.',
+    sizeLabel: (w: number, h: number, n: number) => `${w} x ${h}: ${photos(n)}`,
+    verdict: {
+      tooFew: (n: number) => `Too few to compare. Add ${n} more.`,
+      start: (n: number) => `Enough to start. Add ${n} more for good results.`,
+      good: 'Good',
+      veryGood: 'Very good',
+    },
+    findWatermarks: 'Find watermarks',
+    backToGroups: 'Back to the groups',
     savedWatermarks: 'Saved watermarks',
     drop: 'Drop photos or a folder here',
     dropActive: 'Let go to add them',
@@ -145,10 +167,91 @@ export const copy = {
     damaged: 'This photo could not be opened.',
   },
   finding: {
+    title: 'Finding watermarks',
+    /** "Found 2 watermarks so far. Group 1: 140 photos. Group 2: 52 photos. Still looking at 38 photos." */
+    line: (list: readonly GroupCount[], left: number) => {
+      const n = list.length;
+      const head = n === 0 ? 'No watermark found yet.' : `Found ${n} ${n === 1 ? 'watermark' : 'watermarks'} so far.`;
+      return [head, ...groupSentences(list, left)].join(' ');
+    },
+    findFailed: 'The watermarks could not be found.',
+    /** The strip on the board: "Finding watermarks: found 2 so far. Group 1: 140 photos. ..." */
+    strip: (list: readonly GroupCount[], left: number) => {
+      const n = list.length;
+      const head = n === 0 ? 'Finding watermarks: none found yet.' : `Finding watermarks: found ${n} so far.`;
+      return [head, ...groupSentences(list, left)].join(' ');
+    },
+    stopLooking: 'Stop looking',
+    /** "Finding done: 3 groups, 12 photos not grouped." */
+    done: (groups: number, notGrouped: number) =>
+      `Finding done: ${groups} ${groups === 1 ? 'group' : 'groups'}${notGrouped > 0 ? `, ${photos(notGrouped)} not grouped` : ''}.`,
+    waiting: 'Waiting for the search to finish',
     neutral: 'Looking for the watermark...',
     reading: 'Reading your photos...',
     looking: (photo: number, total: number) => `Looking for the watermark... photo ${photo} of ${total}`,
     failed: 'The watermark could not be found.',
+  },
+  board: {
+    banner: (n: number, k: number) =>
+      k === 1
+        ? `Group ${n}: one drawing for the photo in this row.`
+        : `Group ${n}: one drawing for all ${k} photos in this row. Painting on any of them changes it on every one of them.`,
+    groupLabel: (n: number, saved?: string | null) => (saved ? `Group ${n}: ${saved}` : `Group ${n}`),
+    hasDrawing: 'Has a drawing',
+    noDrawing: 'No drawing yet',
+    notGrouped: 'Not grouped',
+    newGroupRow: 'Drop photos here to start a new group',
+    unsure: '?',
+    unsureLabel: 'Not sure the watermark is here. Click to look.',
+    moved: 'moved by you',
+    putBack: 'Put it back where it was found',
+    likely: (n: number) => `${n} worth a glance`,
+    likelyTip: 'Probably right. Worth a glance.',
+    moveThis: 'Move drawing on this photo',
+    moveAll: 'Move drawing on all photos',
+    boxHint: 'Drag inside the box to move it, a corner to resize (hold Shift to stretch), the round handle to turn.',
+    copyFrom: 'Copy drawing from...',
+    copyAdd: "Add to this group's drawing",
+    copyCancel: 'Cancel',
+    copySaved: (name: string) => `Saved: ${name}`,
+    preview: 'Preview on this photo',
+    lookFor: (n: number) => `Look for this watermark in the ${n} not grouped ${n === 1 ? 'photo' : 'photos'}`,
+    looking: (done: number, total: number) => `Looking in the not grouped photos... ${done} of ${total}`,
+    lookFound: (k: number) => (k === 0 ? 'No more photos found.' : `${photos(k)} added to this group.`),
+    moveTo: 'Move to group...',
+    moveToNew: 'A new group',
+    selected: (n: number) => `${photos(n)} selected`,
+    undo: 'Undo move',
+    addMore: 'Add more photos',
+    next: 'Next: choose photos to clean',
+    needLook: (n: number) =>
+      n === 1
+        ? '1 photo with a ? needs a look: click it or drag it out.'
+        : `${n} photos with a ? need a look: click them or drag them out.`,
+    needDrawing: (list: readonly number[]) =>
+      list.length === 1
+        ? `Group ${list[0]} has no drawing yet: paint the watermark on one of its photos.`
+        : `Groups ${list.join(', ')} have no drawing yet: paint the watermark on one of their photos.`,
+    capped: (rounds: number) =>
+      `The search stopped after ${rounds} rounds. Photos it did not reach are in Not grouped.`,
+    stopped: 'Finding was stopped. Photos it did not reach are in Not grouped.',
+    notGroupedPhoto:
+      'This photo is in no group. Drag it into a group, or onto the new group row, to paint its watermark.',
+    emptyGroup: 'This group has no photos yet. Drag photos here.',
+    loadFailed: 'The groups could not be shown.',
+    moveFailed: 'The photos could not be moved.',
+    shapeFailed: 'The drawing could not be kept.',
+    lookFailed: 'The watermark could not be looked for.',
+  },
+  choose: {
+    heading: 'Which photos should be cleaned?',
+    intro: 'Photos you do not pick were still used to find the watermark; they are left as they are.',
+    picked: (n: number, k: number) => `${n} of ${k} picked`,
+    pickAll: 'Pick all',
+    pickNone: 'Pick none',
+    pickOne: (name: string) => `Pick ${name}`,
+    notGrouped: (n: number) => `Not grouped: ${photos(n)}, not cleaned. Back to put them in a group.`,
+    clean: (n: number) => `Clean ${photos(n)}`,
   },
   checkWatermark: {
     help: 'We found the watermark and painted it red. Use the Brush to paint over anything we missed and the Eraser to clean up anything that is not watermark.',

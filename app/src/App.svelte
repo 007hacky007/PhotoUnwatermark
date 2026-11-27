@@ -3,6 +3,7 @@
   import { appStatus } from './lib/api';
   import ProgressLine from './lib/components/ProgressLine.svelte';
   import { copy } from './lib/copy';
+  import { finding } from './lib/finding.svelte';
   import { wizard as appWizard, type Wizard } from './lib/wizard.svelte';
   import About from './screens/About.svelte';
   import AddPhotos from './screens/AddPhotos.svelte';
@@ -36,7 +37,7 @@
 <div class="app">
   <header>
     <span class="name">{copy.appName}</span>
-    {#if !wizard.busy && wizard.screen !== 'settings'}
+    {#if !wizard.busy && !finding.running && wizard.screen !== 'settings'}
       <button type="button" class="quiet" onclick={() => wizard.go('settings')}>{copy.common.settings}</button>
     {/if}
   </header>

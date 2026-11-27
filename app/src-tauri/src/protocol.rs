@@ -79,6 +79,10 @@ pub enum Route {
     Result(PhotoId),
     /// The picture of a saved watermark.
     Saved(String),
+    /// A photo on the board, with its group's shape tinted.
+    Board(PhotoId),
+    /// The picture of a group's shape.
+    Shape(u32),
 }
 
 /// The route in a request path such as `/thumb%2F7` or `thumb/7?v=3`, or `None` for anything
@@ -97,12 +101,19 @@ pub fn parse_route(path: &str) -> Option<Route> {
         "preview" => Route::Preview,
         "original" => Route::Original,
         "result" => Route::Result,
+        "board" => Route::Board,
+        "shape" => return number(id).map(Route::Shape),
         _ => return None,
     };
+    number(id).map(photo)
+}
+
+/// The digits of `id` as a number; `None` for anything else (signs, empty, too big).
+fn number(id: &str) -> Option<u32> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    id.parse().ok().map(photo)
+    id.parse().ok()
 }
 
 /// Saved watermark ids are UUIDs: hex digits and hyphens.
@@ -139,14 +150,20 @@ fn render(core: &AppCore, route: &Route) -> puw_app::Result<(Vec<u8>, &'static s
         Route::Original(id) => (core.original_image(*id)?, JPEG),
         Route::Result(id) => (core.result_image(*id)?, JPEG),
         Route::Saved(id) => (core.saved_thumbnail(id)?, "image/png"),
+        Route::Board(id) => (core.board_image(*id)?, JPEG),
+        Route::Shape(group) => (core.shape_picture(*group)?, "image/png"),
     })
 }
 
 /// Whether the picture behind `route` changes while its URL stays the same: a new preview or
-/// result replaces the old one, and a grid tile shows the photo's area, which can change. The interface adds `?v=<n>`, and these are never cached
+/// result replaces the old one, and a grid tile, a board photo and a shape picture show
+/// drawings, which can change. The interface adds `?v=<n>`, and these are never cached
 /// either, so a reused URL cannot show an old picture.
 fn changes(route: &Route) -> bool {
-    matches!(route, Route::Preview(_) | Route::Result(_) | Route::Grid(_))
+    matches!(
+        route,
+        Route::Preview(_) | Route::Result(_) | Route::Grid(_) | Route::Board(_) | Route::Shape(_)
+    )
 }
 
 /// A served picture: its media type, cross-origin access for canvases, and `no-store` for
@@ -255,6 +272,25 @@ mod tests {
     }
 
     #[test]
+    fn parses_board_and_shape_routes() {
+        assert_eq!(parse_route("board/7"), Some(Route::Board(7)));
+        assert_eq!(parse_route("/board%2F7%3Fv%3D2"), Some(Route::Board(7)));
+        assert_eq!(parse_route("shape/3"), Some(Route::Shape(3)));
+        assert_eq!(parse_route("/shape%2F12?v=1"), Some(Route::Shape(12)));
+        for bad in [
+            "board/",
+            "board/x",
+            "board/-1",
+            "shape/",
+            "shape/1/2",
+            "shape/+1",
+            "shape/a",
+        ] {
+            assert_eq!(parse_route(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn unknown_route_or_id_is_404() {
         let t = tempfile::tempdir().unwrap();
         let core = AppCore::new(DataDirs::at(t.path())).unwrap();
@@ -304,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn changing_pictures_are_never_cached() {
+    fn board_pictures_are_not_cached() {
         let uuid = "0f8fad5b-d9cb-469f-a165-70867728950e".to_string();
         for (route, no_store) in [
             (Route::Preview(1), true),
@@ -314,6 +350,8 @@ mod tests {
             (Route::Edit(1), false),
             (Route::Original(1), false),
             (Route::Saved(uuid), false),
+            (Route::Board(1), true),
+            (Route::Shape(1), true),
         ] {
             let r = picture(&route, vec![1, 2, 3], "image/jpeg");
             assert_eq!(r.status(), StatusCode::OK, "{route:?}");

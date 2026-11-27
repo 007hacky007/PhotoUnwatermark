@@ -39,6 +39,8 @@ pub struct UserError {
     pub details: String,
     /// Files the app downloaded are missing: the interface offers the download again.
     pub missing_data: bool,
+    /// The job was refused because finding runs in the background: the screen waits.
+    pub finding_runs: bool,
 }
 
 impl From<AppError> for UserError {
@@ -47,6 +49,7 @@ impl From<AppError> for UserError {
             message: user_message(&err),
             details: err.to_string(),
             missing_data: matches!(err, AppError::MissingModels(_)),
+            finding_runs: matches!(err, AppError::FindingRuns),
         }
     }
 }
@@ -230,6 +233,17 @@ mod tests {
         assert!(u.details.contains("boom"));
         assert!(!u.message.contains("boom"));
         assert!(!u.missing_data);
+    }
+
+    #[test]
+    fn finding_runs_is_its_own_error() {
+        let u: UserError = AppError::FindingRuns.into();
+        assert!(u.finding_runs);
+        assert_eq!(u.message, "Waiting for the search to finish.");
+        let json = serde_json::to_string(&u).unwrap();
+        assert!(json.contains(r#""findingRuns":true"#), "{json}");
+        let other: UserError = AppError::Busy.into();
+        assert!(!other.finding_runs);
     }
 
     #[test]

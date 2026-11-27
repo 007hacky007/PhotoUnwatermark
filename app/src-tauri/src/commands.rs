@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use puw_app::download::{self, DownloadProgress};
 use puw_app::photos::{AddResult, PhotoId, PhotoInfo};
 use puw_app::{
-    AppCore, AppError, DataDirs, DetectOutcome, DeviceFix, DeviceStatus, GroupsState, MatchSummary,
-    OutputCheck, PhotoState, ProgressEvent, RemoveReport, SavedInfo, Settings, StripPlacement,
-    Suggestion, UserError, with_ticket,
+    AppCore, AppError, BoardState, DataDirs, DetectOutcome, DeviceFix, DeviceStatus, FindReport,
+    GroupsState, MatchSummary, MoveTo, OutputCheck, PhotoState, ProgressEvent, RemoveReport,
+    SavedInfo, Settings, Spot, StripPlacement, Suggestion, UserError, with_ticket,
 };
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeBody, Request, Response};
@@ -111,6 +111,7 @@ fn internal(details: impl Into<String>) -> UserError {
         message: "Something went wrong inside the app. Please try again.".into(),
         details: details.into(),
         missing_data: false,
+        finding_runs: false,
     }
 }
 
@@ -354,21 +355,39 @@ struct DraftHeaders {
     height: u32,
 }
 
+/// The number in header `name`.
+fn header_number(headers: &tauri::http::HeaderMap, name: &str) -> Res<u32> {
+    let value = headers
+        .get(name)
+        .ok_or_else(|| internal(format!("missing header {name}")))?;
+    value
+        .to_str()
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| internal(format!("header {name} is not a number: {value:?}")))
+}
+
 fn draft_headers(headers: &tauri::http::HeaderMap) -> Res<DraftHeaders> {
-    let number = |name: &str| -> Res<u32> {
-        let value = headers
-            .get(name)
-            .ok_or_else(|| internal(format!("missing header {name}")))?;
-        value
-            .to_str()
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .ok_or_else(|| internal(format!("header {name} is not a number: {value:?}")))
-    };
     Ok(DraftHeaders {
-        id: number("x-photo-id")?,
-        width: number("x-width")?,
-        height: number("x-height")?,
+        id: header_number(headers, "x-photo-id")?,
+        width: header_number(headers, "x-width")?,
+        height: header_number(headers, "x-height")?,
+    })
+}
+
+/// What a `put_shape` request carries in its headers.
+#[derive(Debug, PartialEq, Eq)]
+struct ShapeHeaders {
+    group: u32,
+    width: u32,
+    height: u32,
+}
+
+fn shape_headers(headers: &tauri::http::HeaderMap) -> Res<ShapeHeaders> {
+    Ok(ShapeHeaders {
+        group: header_number(headers, "x-group")?,
+        width: header_number(headers, "x-width")?,
+        height: header_number(headers, "x-height")?,
     })
 }
 
@@ -501,6 +520,162 @@ pub async fn remove(
     let core = shell.core.clone();
     let _run = RemovalRun::start(&shell.removing);
     self::job(job, move || core.remove(&sender(&on_event))).await
+}
+
+// The groups board. Finding, looking for more, cleaning, saving and clearing are jobs; the
+// rest answer at any time, also while finding runs, so they run on a worker without the job
+// slot.
+
+/// Finds the groups in the background; its channel keeps sending after the screen that
+/// started it is gone.
+#[tauri::command]
+pub async fn find_groups(
+    shell: State<'_, Shell>,
+    on_event: Channel<ProgressEvent>,
+    job: Option<u64>,
+) -> Res<FindReport> {
+    let core = shell.core.clone();
+    self::job(job, move || core.find_groups(&sender(&on_event))).await
+}
+
+/// Looks for group `group`'s watermark in the photos in no group; returns how many it added.
+#[tauri::command]
+pub async fn look_for_more(
+    shell: State<'_, Shell>,
+    group: u32,
+    on_event: Channel<ProgressEvent>,
+    job: Option<u64>,
+) -> Res<u32> {
+    let core = shell.core.clone();
+    self::job(job, move || core.look_for_more(group, &sender(&on_event))).await
+}
+
+#[tauri::command]
+pub async fn clear_board(shell: State<'_, Shell>, job: Option<u64>) -> Res<()> {
+    let core = shell.core.clone();
+    self::job(job, move || core.clear_board()).await
+}
+
+/// Cleans the picked photos of every group.
+#[tauri::command]
+pub async fn clean(
+    shell: State<'_, Shell>,
+    on_event: Channel<ProgressEvent>,
+    job: Option<u64>,
+) -> Res<RemoveReport> {
+    let core = shell.core.clone();
+    let _run = RemovalRun::start(&shell.removing);
+    self::job(job, move || core.clean(&sender(&on_event))).await
+}
+
+/// Saves group `group`'s watermark under `name` and returns its id.
+#[tauri::command]
+pub async fn save_group(
+    shell: State<'_, Shell>,
+    group: u32,
+    name: String,
+    job: Option<u64>,
+) -> Res<String> {
+    let core = shell.core.clone();
+    self::job(job, move || core.save_group(group, &name)).await
+}
+
+#[tauri::command]
+pub async fn board(shell: State<'_, Shell>) -> Res<BoardState> {
+    let core = shell.core.clone();
+    blocking(move || Ok(core.board())).await
+}
+
+#[tauri::command]
+pub async fn set_current(shell: State<'_, Shell>, group: Option<u32>) -> Res<()> {
+    let core = shell.core.clone();
+    blocking(move || core.set_current(group)).await
+}
+
+#[tauri::command]
+pub async fn show_photo(shell: State<'_, Shell>, id: PhotoId) -> Res<()> {
+    let core = shell.core.clone();
+    blocking(move || core.show_photo(id)).await
+}
+
+/// Moves photos by hand; returns the new group's number for a move to a new group.
+#[tauri::command]
+pub async fn move_photos(
+    shell: State<'_, Shell>,
+    ids: Vec<PhotoId>,
+    to: MoveTo,
+) -> Res<Option<u32>> {
+    let core = shell.core.clone();
+    blocking(move || core.move_photos(&ids, to)).await
+}
+
+#[tauri::command]
+pub async fn undo_move(shell: State<'_, Shell>) -> Res<bool> {
+    let core = shell.core.clone();
+    blocking(move || core.undo_move()).await
+}
+
+/// Group `group`'s shape at the frame's edit size, one byte per pixel, as raw bytes.
+#[tauri::command]
+pub async fn group_shape(shell: State<'_, Shell>, group: u32) -> Res<Response> {
+    let core = shell.core.clone();
+    blocking(move || core.group_shape(group))
+        .await
+        .map(Response::new)
+}
+
+/// Saved watermark `id`'s drawing at its edit size, as raw bytes. It reads the library, so it
+/// is a job.
+#[tauri::command]
+pub async fn saved_shape(shell: State<'_, Shell>, id: String, job: Option<u64>) -> Res<Response> {
+    let core = shell.core.clone();
+    self::job(job, move || core.saved_shape(&id))
+        .await
+        .map(Response::new)
+}
+
+/// Keeps the shape the editor shows for a group: raw body (one byte per pixel at the frame's
+/// edit size) with headers `x-group`, `x-width` and `x-height`.
+#[tauri::command]
+pub async fn put_shape(shell: State<'_, Shell>, request: Request<'_>) -> Res<()> {
+    let h = shape_headers(request.headers())?;
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(internal("the shape must be sent as raw bytes"));
+    };
+    if bytes.len() as u64 != u64::from(h.width) * u64::from(h.height) {
+        return Err(internal(format!(
+            "shape of {} bytes at {}x{}",
+            bytes.len(),
+            h.width,
+            h.height
+        )));
+    }
+    let (core, bytes) = (shell.core.clone(), bytes.clone());
+    blocking(move || core.put_shape(h.group, h.width, h.height, bytes)).await
+}
+
+#[tauri::command]
+pub async fn set_spot(shell: State<'_, Shell>, group: u32, id: PhotoId, spot: Spot) -> Res<()> {
+    let core = shell.core.clone();
+    blocking(move || core.set_spot(group, id, spot)).await
+}
+
+#[tauri::command]
+pub async fn move_all(shell: State<'_, Shell>, group: u32, delta: Spot) -> Res<()> {
+    let core = shell.core.clone();
+    blocking(move || core.move_all(group, delta)).await
+}
+
+#[tauri::command]
+pub async fn reset_spot(shell: State<'_, Shell>, group: u32, id: PhotoId) -> Res<()> {
+    let core = shell.core.clone();
+    blocking(move || core.reset_spot(group, id)).await
+}
+
+#[tauri::command]
+pub async fn set_picked(shell: State<'_, Shell>, ids: Vec<PhotoId>, picked: bool) -> Res<()> {
+    let core = shell.core.clone();
+    blocking(move || core.set_picked(&ids, picked)).await
 }
 
 /// Saves group `group`'s watermark and returns its id.
@@ -659,6 +834,26 @@ mod tests {
         assert!(!e.message.contains("x-"), "{}", e.message);
         let negative = headers(&[("x-photo-id", "4"), ("x-width", "-1"), ("x-height", "480")]);
         assert!(draft_headers(&negative).is_err());
+    }
+
+    #[test]
+    fn shape_headers_are_read() {
+        let ok = headers(&[("x-group", "2"), ("x-width", "96"), ("x-height", "64")]);
+        assert_eq!(
+            shape_headers(&ok).unwrap(),
+            ShapeHeaders {
+                group: 2,
+                width: 96,
+                height: 64
+            }
+        );
+        let missing = headers(&[("x-width", "96"), ("x-height", "64")]);
+        let e = shape_headers(&missing).unwrap_err();
+        assert!(e.details.contains("x-group"), "{}", e.details);
+        let bad = headers(&[("x-group", "two"), ("x-width", "96"), ("x-height", "64")]);
+        let e = shape_headers(&bad).unwrap_err();
+        assert!(e.details.contains("x-group"), "{}", e.details);
+        assert!(!e.message.contains("x-"), "{}", e.message);
     }
 
     #[test]
