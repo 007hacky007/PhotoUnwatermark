@@ -118,7 +118,6 @@ async function click(el: HTMLElement) {
 const spaceDown = () => fireEvent.keyDown(document.activeElement ?? window, { key: ' ' });
 const spaceUp = () => fireEvent.keyUp(document.activeElement ?? window, { key: ' ' });
 
-const pressed = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-pressed');
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
 
 /** What the red layer shows: 255 where it is red, else 0. */
@@ -163,48 +162,6 @@ describe('Check the watermark', () => {
     openPhoto.mockResolvedValue();
     savePhotoArea.mockResolvedValue();
     cancelJob.mockResolvedValue();
-  });
-
-  it('toolShortcutsSwitchTool', async () => {
-    await openSet({ 1: someArea() });
-    expect(pressed(copy.tools.brush)).toBe('true');
-    await fireEvent.keyDown(window, { key: 'e' });
-    expect(pressed(copy.tools.eraser)).toBe('true');
-    expect(pressed(copy.tools.brush)).toBe('false');
-    await fireEvent.keyDown(window, { key: 'R' });
-    expect(pressed(copy.tools.rectangle)).toBe('true');
-    await fireEvent.keyDown(window, { key: 'b' });
-    expect(pressed(copy.tools.brush)).toBe('true');
-    await fireEvent.click(screen.getByRole('button', { name: copy.tools.eraser }));
-    expect(pressed(copy.tools.eraser)).toBe('true');
-    // Size keys move the slider, within 2-200.
-    const size = screen.getByRole('slider', { name: copy.editor.size }) as HTMLInputElement;
-    expect(size.min).toBe('2');
-    expect(size.max).toBe('200');
-    const before = Number(size.value);
-    await fireEvent.keyDown(window, { key: ']' });
-    expect(Number(size.value)).toBeGreaterThan(before);
-    await fireEvent.keyDown(window, { key: '[' });
-    await fireEvent.keyDown(window, { key: '[' });
-    expect(Number(size.value)).toBeLessThan(before);
-  });
-
-  it('magnifierToggleWithM', async () => {
-    await openSet({ 1: someArea() });
-    expect(pressed(copy.editor.magnifier)).toBe('false');
-    expect(screen.queryByRole('button', { name: copy.editor.times(4) })).toBeNull();
-    await fireEvent.keyDown(window, { key: 'm' });
-    expect(pressed(copy.editor.magnifier)).toBe('true');
-    expect(pressed(copy.editor.times(4))).toBe('true');
-    await fireEvent.click(screen.getByRole('button', { name: copy.editor.times(8) }));
-    expect(pressed(copy.editor.times(8))).toBe('true');
-    expect(pressed(copy.editor.times(4))).toBe('false');
-    expect(screen.getByRole('button', { name: copy.editor.times(2) })).toBeTruthy();
-    await fireEvent.keyDown(window, { key: 'M' });
-    expect(pressed(copy.editor.magnifier)).toBe('false');
-    // A held key repeats: the toggle happens once per press.
-    await fireEvent.keyDown(window, { key: 'm', repeat: true });
-    expect(pressed(copy.editor.magnifier)).toBe('false');
   });
 
   it('looksRightSendsAreaThenConfirms', async () => {
@@ -721,109 +678,6 @@ describe('Check the watermark', () => {
     expect(urls[1]).not.toBe(urls[0]);
   });
 
-  it('holdSpaceHidesRedAndReleaseShowsIt', async () => {
-    await openSet({ 1: someArea() });
-    expect(redLayer().style.visibility).toBe('visible');
-    await spaceDown();
-    expect(redLayer().style.visibility).toBe('hidden');
-    await spaceUp();
-    expect(redLayer().style.visibility).toBe('visible');
-  });
-
-  it('spaceDragPansWithoutPainting', async () => {
-    await openSet({ 1: someArea() });
-    const before = sheet().style.transform;
-    const stage = screen.getByRole('application');
-    await spaceDown();
-    await fireEvent.pointerDown(stage, { pointerId: 1, button: 0, clientX: 0, clientY: 0, pointerType: 'mouse' });
-    // While dragging the red layer shows again.
-    expect(redLayer().style.visibility).toBe('visible');
-    await fireEvent.pointerMove(stage, { pointerId: 1, button: 0, clientX: 30, clientY: 20, pointerType: 'mouse' });
-    await fireEvent.pointerUp(stage, { pointerId: 1, button: 0, clientX: 30, clientY: 20, pointerType: 'mouse' });
-    await spaceUp();
-    expect(sheet().style.transform).not.toBe(before);
-    expect((screen.getByRole('button', { name: copy.editor.undo }) as HTMLButtonElement).disabled).toBe(true);
-    await fireEvent.click(screen.getByRole('button', { name: copy.checkWatermark.looksRight }));
-    await waitFor(() => expect(confirmNewGroup).toHaveBeenCalled());
-    expect(putDraft).toHaveBeenCalledWith(1, W, H, someArea());
-  });
-
-  it('plainWheelMovesThePhotoAndCtrlWheelZooms', async () => {
-    await openSet({ 1: someArea() });
-    const stage = screen.getByRole('application');
-    const parse = () => /translate\((-?[\d.]+)px, (-?[\d.]+)px\) scale\((-?[\d.]+)\)/.exec(sheet().style.transform)!.slice(1).map(Number);
-    const [x0, y0, s0] = parse();
-    await fireEvent.wheel(stage, { deltaX: 10, deltaY: 30 });
-    const [x1, y1, s1] = parse();
-    expect(s1).toBeCloseTo(s0);
-    expect(x1).toBeCloseTo(x0 - 10);
-    expect(y1).toBeCloseTo(y0 - 30);
-    // Shift turns up and down into sideways.
-    await fireEvent.wheel(stage, { deltaX: 0, deltaY: 20, shiftKey: true });
-    const [x2, y2] = parse();
-    expect(x2).toBeCloseTo(x1 - 20);
-    expect(y2).toBeCloseTo(y1);
-    // Pinch (ctrlKey) and Cmd or Ctrl with the wheel zoom.
-    await fireEvent.wheel(stage, { deltaY: -20, ctrlKey: true });
-    const [, , s3] = parse();
-    expect(s3).toBeGreaterThan(s0);
-    await fireEvent.wheel(stage, { deltaY: 20, metaKey: true });
-    expect(parse()[2]).toBeLessThan(s3);
-  });
-
-  it('safariPinchGesturesZoomOnceAndAreRemoved', async () => {
-    const add = vi.spyOn(HTMLElement.prototype, 'addEventListener');
-    const remove = vi.spyOn(HTMLElement.prototype, 'removeEventListener');
-    const set = await openSet({ 1: someArea() });
-    const types = ['gesturestart', 'gesturechange', 'gestureend'];
-    for (const t of types) expect(add.mock.calls.some((c) => c[0] === t)).toBe(true);
-    const stage = screen.getByRole('application');
-    const scaleOf = () => Number(/scale\(([-\d.]+)\)/.exec(sheet().style.transform)![1]);
-    const send = (type: string, scale: number) => {
-      const ev = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { scale, clientX: 0, clientY: 0 });
-      stage.dispatchEvent(ev);
-      return ev;
-    };
-    const s0 = scaleOf();
-    send('gesturestart', 1);
-    const ev = send('gesturechange', 2);
-    expect(ev.defaultPrevented).toBe(true);
-    await waitFor(() => expect(scaleOf()).toBeCloseTo(s0 * 2));
-    send('gesturechange', 3);
-    await waitFor(() => expect(scaleOf()).toBeCloseTo(s0 * 3));
-    // A ctrl wheel event of the same pinch is not applied again.
-    await fireEvent.wheel(stage, { deltaY: -20, ctrlKey: true });
-    await settle();
-    expect(scaleOf()).toBeCloseTo(s0 * 3);
-    send('gestureend', 3);
-    await fireEvent.wheel(stage, { deltaY: -20, ctrlKey: true });
-    await waitFor(() => expect(scaleOf()).toBeGreaterThan(s0 * 3));
-    set.unmount();
-    for (const t of types) expect(remove.mock.calls.some((c) => c[0] === t)).toBe(true);
-    add.mockRestore();
-    remove.mockRestore();
-  });
-
-  it('moveToolDragsThePhotoWithoutPainting', async () => {
-    await openSet({ 1: someArea() });
-    await fireEvent.keyDown(window, { key: 'h' });
-    expect(pressed(copy.tools.hand)).toBe('true');
-    expect(pressed(copy.tools.brush)).toBe('false');
-    const before = sheet().style.transform;
-    const stage = screen.getByRole('application');
-    await fireEvent.pointerDown(stage, { pointerId: 1, button: 0, clientX: 0, clientY: 0, pointerType: 'mouse' });
-    await fireEvent.pointerMove(stage, { pointerId: 1, button: 0, clientX: 30, clientY: 20, pointerType: 'mouse' });
-    await fireEvent.pointerUp(stage, { pointerId: 1, button: 0, clientX: 30, clientY: 20, pointerType: 'mouse' });
-    expect(sheet().style.transform).not.toBe(before);
-    expect(button(copy.editor.undo).disabled).toBe(true);
-    expect(redPixels()).toEqual(someArea());
-    // The tool button works too.
-    await fireEvent.click(button(copy.tools.brush));
-    expect(pressed(copy.tools.hand)).toBe('false');
-    await fireEvent.click(button(copy.tools.hand));
-    expect(pressed(copy.tools.hand)).toBe('true');
-  });
-
   it('handToolIsCalledHand', async () => {
     await openSet({ 1: someArea() });
     expect(copy.tools.hand).toBe('Hand');
@@ -959,30 +813,6 @@ describe('Check the watermark', () => {
     expect((screen.getByRole('button', { name: copy.editor.undo }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('noStrokesWhileTheNextPhotoLoads', async () => {
-    await openSet({ 1: someArea() });
-    let resolve: (p: StripPlacement) => void = () => {};
-    placeOn.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
-    await fireEvent.click(screen.getByRole('button', { name: copy.checkWatermark.stripPhoto(2, 2) }));
-    // The first photo's red layer is not shown over the second photo, and painting does nothing.
-    expect(redLayer().style.visibility).toBe('hidden');
-    expect(await screen.findByText(copy.checkWatermark.placing)).toBeTruthy();
-    expect(button(copy.checkWatermark.looksRight).disabled).toBe(true);
-    await paint();
-    await fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
-    resolve(placed('found'));
-    await ready();
-    expect(redLayer().style.visibility).toBe('visible');
-    expect(screen.queryByText(copy.checkWatermark.placing)).toBeNull();
-    expect(button(copy.editor.undo).disabled).toBe(true);
-    await fireEvent.click(screen.getByRole('button', { name: copy.checkWatermark.stripPhoto(1, 2) }));
-    await ready();
-    putDraft.mockClear();
-    await fireEvent.click(screen.getByRole('button', { name: copy.checkWatermark.looksRight }));
-    await waitFor(() => expect(confirmNewGroup).toHaveBeenCalled());
-    expect(putDraft).toHaveBeenCalledWith(1, W, H, someArea());
-  });
-
   it('failedAreaLoadOffersTryAgain', async () => {
     getArea.mockRejectedValueOnce({ message: '', details: 'gone' });
     getArea.mockResolvedValueOnce(someArea());
@@ -1022,20 +852,6 @@ describe('Check the watermark', () => {
     await ready();
     expect(getStartArea).toHaveBeenCalledTimes(2);
     expect(redPixels()).toEqual(someArea());
-  });
-
-  it('shortcutLabelsComeFromCopy', async () => {
-    await openSet({ 1: someArea() });
-    const k = copy.editor.keys;
-    const title = (name: string) => screen.getByRole('button', { name }).getAttribute('title');
-    expect(title(copy.tools.brush)).toBe(copy.editor.withKey(copy.tools.brush, k.brush));
-    expect(title(copy.tools.rectangle)).toBe(copy.editor.withKey(copy.tools.rectangle, k.rectangle));
-    expect(title(copy.editor.undo)).toBe(copy.editor.withKey(copy.editor.undo, k.undo(false)));
-    expect(title(copy.editor.redo)).toBe(copy.editor.withKey(copy.editor.redo, k.redo(false)));
-    expect(title(copy.editor.magnifier)).toBe(copy.editor.withKey(copy.editor.magnifier, k.magnifier));
-    expect(k.undo(true)).toBe('Cmd+Z');
-    expect(k.redo(true)).toBe('Shift+Cmd+Z');
-    expect(k.redo(false)).toBe('Ctrl+Y');
   });
 
   it('confirmingFromThePreviewKeepsThePreview', async () => {

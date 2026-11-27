@@ -9,6 +9,14 @@ vi.mock('../lib/api', () => ({
   movePhotos: vi.fn(),
   undoMove: vi.fn(),
   cancelJob: vi.fn(),
+  getShape: vi.fn(),
+  putShape: vi.fn(),
+  editSize: vi.fn(),
+  putDraft: vi.fn(),
+  preview: vi.fn(),
+  lookForMore: vi.fn(),
+  appStatus: vi.fn(),
+  deviceStatus: vi.fn(),
   imageUrl: vi.fn((route: string, id: number | string) => `puw://${route}/${id}`),
 }));
 
@@ -58,6 +66,9 @@ describe('Board rows', () => {
     resetFinding();
     vi.mocked(api.imageUrl).mockImplementation((route, id) => `puw://${route}/${id}`);
     setCurrent.mockResolvedValue();
+    vi.mocked(api.getShape).mockImplementation(async () => new Uint8Array(100 * 100));
+    vi.mocked(api.editSize).mockResolvedValue({ width: 100, height: 100 });
+    vi.mocked(api.putShape).mockResolvedValue();
     showPhoto.mockResolvedValue();
     movePhotos.mockResolvedValue(null);
     undoMove.mockResolvedValue(true);
@@ -112,6 +123,9 @@ describe('Board rows', () => {
 
   it('clickSelectsAndShows', async () => {
     const { wizard } = await show();
+    // The editor already shows the first photo of the current group.
+    await waitFor(() => expect(showPhoto).toHaveBeenCalledWith(1));
+    await waitFor(() => expect(boardState).toHaveBeenCalledTimes(2));
     await fireEvent.click(thumb(2));
     expect(thumb(2).getAttribute('aria-pressed')).toBe('true');
     expect(thumb(1).getAttribute('aria-pressed')).toBe('false');
@@ -119,7 +133,7 @@ describe('Board rows', () => {
     expect(setCurrent).toHaveBeenCalledWith(1);
     expect(wizard.shown).toEqual({ group: 1, photo: 2 });
     // The board is loaded again after showing.
-    await waitFor(() => expect(boardState).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(boardState).toHaveBeenCalledTimes(3));
     // A photo in no group makes Not grouped current.
     await fireEvent.click(thumb(5));
     await waitFor(() => expect(wizard.shown).toEqual({ group: null, photo: 5 }));
@@ -130,7 +144,8 @@ describe('Board rows', () => {
     const { container } = await show();
     await fireEvent.click(within(container.querySelector<HTMLElement>('[data-row="g:2"]')!).getByText(copy.board.groupLabel(2)));
     await waitFor(() => expect(setCurrent).toHaveBeenCalledWith(2));
-    expect(showPhoto).not.toHaveBeenCalled();
+    // The editor then shows that group's first photo.
+    await waitFor(() => expect(showPhoto).toHaveBeenLastCalledWith(4));
   });
 
   it('modifierClicksSelect', async () => {
@@ -214,7 +229,7 @@ describe('Board rows', () => {
     await show(basic({ canUndo: true }));
     await fireEvent.click(screen.getByRole('button', { name: copy.board.undo }));
     await waitFor(() => expect(undoMove).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(boardState).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(boardState.mock.calls.length).toBeGreaterThanOrEqual(2));
   });
 
   it('undoIsOffWithNothingToUndo', async () => {

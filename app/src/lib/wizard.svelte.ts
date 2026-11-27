@@ -1,6 +1,7 @@
 // Which screen the app shows, and the way back. State the screens share lives here, so going
 // back never loses work.
 
+import { forgetDrawings } from './board/drawings.svelte';
 import { resetFinding } from './finding.svelte';
 import type { DetectOutcome, PhotoId, RemoveReport } from './types';
 
@@ -151,6 +152,7 @@ export class Wizard {
     this.resultIndex = 0;
     this.shown = { group: null, photo: null };
     resetFinding();
+    forgetDrawings();
     this.#history = [];
     this.screen = 'add';
   }

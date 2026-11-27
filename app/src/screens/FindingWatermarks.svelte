@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { clearBoard } from '../lib/api';
+  import { forgetDrawings } from '../lib/board/drawings.svelte';
   import Waiting from '../lib/components/Waiting.svelte';
   import { copy } from '../lib/copy';
   import { finding, startFinding, stopFinding } from '../lib/finding.svelte';
@@ -50,6 +51,7 @@
     try {
       await stopFinding();
       await clearBoard();
+      forgetDrawings();
     } catch (e) {
       leaving = false;
       error = (e as Partial<UserError> | null)?.message || copy.finding.findFailed;

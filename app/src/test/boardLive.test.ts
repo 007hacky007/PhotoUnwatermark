@@ -10,6 +10,14 @@ vi.mock('../lib/api', () => ({
   movePhotos: vi.fn(),
   undoMove: vi.fn(),
   cancelJob: vi.fn(),
+  getShape: vi.fn(),
+  putShape: vi.fn(),
+  editSize: vi.fn(),
+  putDraft: vi.fn(),
+  preview: vi.fn(),
+  lookForMore: vi.fn(),
+  appStatus: vi.fn(),
+  deviceStatus: vi.fn(),
   findGroups: vi.fn(),
   imageUrl: vi.fn((route: string, id: number | string) => `puw://${route}/${id}`),
 }));
@@ -112,6 +120,9 @@ describe('Board while finding runs', () => {
     vi.resetAllMocks();
     vi.mocked(api.imageUrl).mockImplementation((route, id) => `puw://${route}/${id}`);
     vi.mocked(api.setCurrent).mockResolvedValue();
+    vi.mocked(api.getShape).mockImplementation(async () => new Uint8Array(100 * 100));
+    vi.mocked(api.editSize).mockResolvedValue({ width: 100, height: 100 });
+    vi.mocked(api.putShape).mockResolvedValue();
     vi.mocked(api.showPhoto).mockResolvedValue();
     cancelJob.mockResolvedValue();
     movePhotos.mockResolvedValue(null);
@@ -248,7 +259,8 @@ describe('Board while finding runs', () => {
     await showBoard();
     const actions = [copy.board.addMore, copy.common.back, copy.board.next];
     for (const name of actions) expect(button(name).disabled).toBe(true);
-    expect(screen.getByText(copy.finding.waiting)).toBeTruthy();
+    // The footer says it, and so does the editor, next to its buttons.
+    expect(screen.getAllByText(copy.finding.waiting)).toHaveLength(2);
     expect(copy.finding.waiting).toBe('Waiting for the search to finish');
     // Moves still work while it runs.
     await fireEvent.click(thumb(1));
@@ -268,8 +280,8 @@ describe('Board while finding runs', () => {
     await fireEvent.click(button(copy.board.moveTo));
     await fireEvent.click(screen.getByRole('menuitem', { name: copy.board.notGrouped }));
     await settle();
-    // Two sentences with that text are on screen: the footer's, and the one next to the button.
-    expect(screen.getAllByText(copy.finding.waiting)).toHaveLength(2);
+    // Three sentences with that text are on screen: the footer's, the editor's, and the one next to the button.
+    expect(screen.getAllByText(copy.finding.waiting)).toHaveLength(3);
     expect(screen.queryByText(copy.board.moveFailed)).toBeNull();
     await call.finish();
   });

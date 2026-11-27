@@ -217,6 +217,7 @@ export const copy = {
     copyCancel: 'Cancel',
     copySaved: (name: string) => `Saved: ${name}`,
     preview: 'Preview on this photo',
+    stop: 'Stop',
     lookFor: (n: number) => `Look for this watermark in the ${n} not grouped ${n === 1 ? 'photo' : 'photos'}`,
     looking: (done: number, total: number) => `Looking in the not grouped photos... ${done} of ${total}`,
     lookFound: (k: number) => (k === 0 ? 'No more photos found.' : `${photos(k)} added to this group.`),
