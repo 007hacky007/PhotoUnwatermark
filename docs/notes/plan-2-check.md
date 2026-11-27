@@ -157,4 +157,48 @@ under `local/timing/mixed/marked` (and `target/synth/negative/marked` 04 and 05 
 - [ ] Stop while a strip photo is being placed (switch photos during "Finding the watermark on this photo..."): the next photo starts at once (measured: a stopped 7.8 s search ends 0.04 s after the stop).
 - [ ] "Looks right" with the drawing unchanged on a 24 MP photo of a group: step 3 keeps every result and tick, and a saved watermark stays unedited.
 
+## 12. Groups board
+
+Set up: the mixed set of section 11, plus `local/real/set-a` and `local/real/set-b`. The synthetic
+200-photo set is written by `PUW_MODELS_DIR=$PWD/models PUW_SYNTH_SET=<folder> cargo test -p puw-app
+--release --test timings synth_finding_costs -- --ignored --nocapture`. Real photos are never copied
+to the Windows VM.
+
+Add photos
+- [ ] The Add photos heading and the meter read right with 2, 3, 8 and 12 photos of one size, and with a second size added.
+- [ ] The Finding screen shows its live line; Back from it leaves no result behind (the result is gone).
+
+Rows and checks
+- [ ] Group rows show their labels, the green check, and the yellow check with its "worth a glance" count in the row label.
+- [ ] "?" shows on a photo whose spot is a guess; "moved by you" shows on a photo you moved.
+- [ ] A parked two-mark set: the yellow check does not stop Next. Note whether the moving mark is left after cleaning: ____ (the owner may ask for "?" there instead).
+
+Moving photos
+- [ ] Drag and drop with Cmd/Ctrl and with Shift (several photos); the drop targets light up; a drop on the new group row makes a group.
+- [ ] Keyboard "Move to group..." works from a focused photo.
+- [ ] Undo move takes back the last move; the banner says what happened.
+
+Editor in a group
+- [ ] Painting changes every thumbnail of the group.
+- [ ] Hand (H) pans; both Move drawing tools move, resize (Shift) and turn the drawing; Put it back restores the first spot.
+- [ ] Copy drawing from a group and from a saved watermark.
+- [ ] "Look for this watermark" in the not grouped photos finds photos; Stop ends it and keeps what was found.
+
+Next, adding, choosing
+- [ ] Next shows its reasons when it is held back (photos with a ?, a search running).
+- [ ] Add more photos from the board adds them to Not grouped (or finds them when asked).
+- [ ] Choose step: all photos picked at first, Pick none, Back keeps the choices.
+- [ ] Remove and Done: one row per group, an edited saved name shows, an unedited saved group has no row.
+- [ ] Saved watermarks screen has no "Use" button; it opens from Settings only.
+
+Background finding
+- [ ] The groups screen opens at the first group; the strip shows the bar, the live line and Stop looking.
+- [ ] Rows and counts update live with a short highlight.
+- [ ] A drag, a selection, the current group and the editor's zoom and pan survive updates.
+- [ ] A photo dragged or settled during finding stays put; painting during finding is kept.
+- [ ] Add more photos, Next, Preview, Look for this watermark and Copy from a saved watermark wait with "Waiting for the search to finish".
+- [ ] The done message goes away; the cap message stays until closed.
+- [ ] Synthetic 200-photo set timed in the app on the Mac (targets: first group 40 s, all 300 s): ____ s / ____ s.
+- [ ] The same set copied to the Windows test VM and timed there by the controller (targets: first group 120 s, all 300 s): ____ s / ____ s (pending: VM).
+
 Result summary (fill in last): macOS ____ passed / ____ problems; Windows ____ / ____.

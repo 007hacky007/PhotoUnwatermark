@@ -1243,3 +1243,93 @@ At the app level `light()` is clearly worse than `full()`: no group holds more t
 logo photos, and the search runs into the round cap. This was not tuned (the closing setting named above, `long_sides: [768,
 1280]` with one vote, is still the one to try). With both profiles both plain photos end in a group (the
 causes were not looked into here).
+
+## App timings (Plan 2c, groups board)
+
+Harness: `crates/puw-app/tests/timings.rs` (`app_timings`, `real_finding_costs`,
+`real_finding_rounds`, `synth_finding_costs`, and `synth_set_finding`, added in Task 15), release
+build, Apple silicon Mac with 10 cores, models and Core ML cache warm (the first load is printed
+separately and not counted). Run on 2026-11-27 at ed7bbbf plus the harness rows. The machine was
+under heavy unrelated load throughout (load average 4-13, one spike to 38 during the shipped run
+of the 200-photo set); the load average is given next to each number. Aggregates only.
+
+### Finding in the app (Mac, Core ML, `app_timings`; load average 4.1-5.4 at the 1-minute mark)
+
+| Row | Time | Rounds | Groups |
+|---|---|---|---|
+| Synthetic fixed set (8 photos) | 14.2 s | 1 | [8] |
+| Synthetic random set (12 photos) | 14.7 s | 2 | [9, 2, 1] |
+| Synthetic mixed set (14 photos) | 17.0 s | 2 | [8, 4, 2] |
+| Synthetic mixed set with a saved watermark (14 photos) | 14.9 s | 1 | [4, 8, 2] |
+| Real set-a (8 photos of 24 MP, finder load included) | 29.5 s | 1 | [8] |
+| Real set-a + set-b | 37.3 s | 1 | [1, 8], 1 "?" |
+
+Time to the first group (`real_finding_rounds`, as shipped, load average 6.1): total 36.0 s, first
+group 27.5 s, 1 round, 2 groups, `photos_prepared` 9 of 9 photos, 3 first guesses 22.06 s, layers
+5.48 s.
+
+### `F`, `T_A`, `T_B` per machine and profile
+
+`F` = first group, `T_A` = all of a 200-photo set with one watermark, `T_B` = the mixed 200-photo
+set (formulas of "Costs" above), models warm.
+
+| Set | Machine, profile | F | T_A | T_B | Load average |
+|---|---|---|---|---|---|
+| Real set-a + set-b | Mac, `full()`, Core ML | 41.0 s | 148.0 s | 260.4 s | 8.65 |
+| Real set-a + set-b | Mac, `light()`, Core ML | 20.9 s | 79.6 s | 126.2 s | 8.17 |
+| Real set-a + set-b | Mac, `light()`, processor only | 29.0 s | 95.2 s | 159.4 s | 7.69 |
+| Synthetic 24 MP | Mac, `full()`, Core ML | 36.9 s | 90.0 s | 161.0 s | 10.36 |
+| Synthetic 24 MP | Mac, `light()`, processor only (Windows proxy) | 32.2 s | 83.6 s | 146.6 s | 13.35 |
+| Synthetic 24 MP | Windows `windows-latest` runner | ____ (pending: CI windows-latest) | ____ | ____ | ____ |
+
+Recall per profile (Task 5 record, `profile_recall_on_the_mixed_set`, 26 photos): `full()` 0.83
+of the watermarked photos in the right group, `light()` 0.67.
+
+### The 200-photo synthetic set in the app (`synth_set_finding`)
+
+100 photos of one text, 60 of a ring logo, 30 of bars, 10 without a watermark (24 MP JPEG; written
+by `synth_finding_costs` with `PUW_SYNTH_SET`). The whole app-level finding, models warm:
+
+| Run | First group | Total | Rounds | Groups (sizes) | Not grouped | "?" | Load average |
+|---|---|---|---|---|---|---|---|
+| Mac processor-only proxy, light (prefer_gpu false, `light()`) | 28.0 s | 899.3 s | 6 (capped) | 6 [100, 10, 3, 3, 2, 2] | 80 | 7 | 10.4 |
+| Mac as shipped (Core ML, `full()`) | 33.6 s | 911.0 s | 6 (capped) | 15 [100, 34, 18, 10, 5, 5, 5, 5, 4, 2, 2, 2, 2, 1, 1] | 4 | 61 | 7.7 (spike to 38 in the run) |
+| Windows test VM, light | ____ (pending: VM) | ____ | | | | | |
+
+Mac processor-only proxy, light: first group 28.0 s against the PC target of 120 s (meets); total
+899.3 s against 300 s (misses by 3x). Mac as shipped: first group 33.6 s against 40 s (meets);
+total 911.0 s against 300 s (misses by 3x). Both runs end at the round cap of 6, so the totals are
+a cap-bound worst case with a non-trivial rest (the ring and bars photos split into many small
+groups or stay not grouped). The two totals are alike at different loads, so the miss is not the
+load. The modelled `T_B` (146.6 s light, 161.0 s full) is far under what the app does: the model
+counts one sample per round and a cheap search per photo; where the rest goes (more rounds of
+first guesses, searches against every group's drawing) was not looked into. This was not profiled or tuned in this task; it is reported to the
+controller. The Mac `F` of the real set stays about 1 s over 40 (41.0 s at load 8.65; the Task 2
+record was 41.6 s), while the app's first group on the real set (27.5 s) and on the synthetic
+200-photo set (33.6 s) meet 40 s.
+
+### Cleaning one 24 MP photo (`app_timings`, remover loaded; load average 5.2-5.4 at the 1-minute mark)
+
+| Row | Time |
+|---|---|
+| Best (4096), 2 photos | 106.8 s, 84.0 s |
+| Faster (2048), 2 photos | 23.5 s, 22.8 s |
+| Best, one photo with a turned spot (3 degrees about the frame's middle) | 74.9 s |
+
+The Best photo 1 of 106.8 s is above the Plan 2 record of 78-87 s: the machine ran at load average
+10 over this run, and it was not rerun. The turned spot costs nothing beyond a plain Best clean.
+
+### One painting stroke's `viewOn` (Task 9 carry-over)
+
+`SharedDrawing.viewOn` over a whole 6000 x 4000 frame (24 MP), vitest in node, 5 runs each after a
+warm-up, load average 4.6-9.6: identity spot 303-312 ms, moved and scaled spot 303-312 ms, turned
+spot 317-322 ms. The view is rebuilt for the whole frame, so one stroke pays this once per photo
+view. The cost scales with the frame's pixel count; the editor's frame is the edit size, which
+was not measured here, so a smaller frame costs proportionally less. Not optimised in this task.
+
+### Yellow-check trade-off
+
+An uneven drawing (`!whole`) and an `Unsure` result of the `speaks` path at the shared spot are a
+yellow check: the photo is cleaned without a look. So a parked two-mark set (one fixed mark, one
+that moves) can be cleaned with the moving mark left in the photo. The owner may ask for "?" in
+that case instead, which would stop Next until the photo is looked at.

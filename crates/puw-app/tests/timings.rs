@@ -292,6 +292,36 @@ fn app_timings() {
             ));
         }
     }
+    // One photo with a turned spot (3 degrees about the frame's middle), at Best: the cleaning
+    // warps the drawing, so this is the dearest placement the board allows.
+    let mut s = c.settings();
+    s.detail = Detail::Best;
+    c.set_settings(s).unwrap();
+    let (fw, fh) = (group.frame.width as f32, group.frame.height as f32);
+    let (sin, cos) = 3f32.to_radians().sin_cos();
+    let (cx, cy) = (fw / 2.0, fh / 2.0);
+    let turned = puw_app::Spot {
+        a: cos,
+        b: -sin,
+        c: cx - cos * cx + sin * cy,
+        d: sin,
+        e: cos,
+        f: cy - sin * cx - cos * cy,
+    };
+    c.set_spot(group.number, ready[0], turned).unwrap();
+    c.set_picked(&ids, false).unwrap();
+    c.set_picked(&[ready[0]], true).unwrap();
+    let _ = fs::remove_dir_all(&out_dir);
+    c.set_output_override(Some(out_dir.clone()));
+    let t = Instant::now();
+    let rep = c.clean(&|_| {}).unwrap();
+    say(format!(
+        "cleaning at Best, one photo with a turned spot (3 degrees): {:.1} s, load {} (done {}, failed {})",
+        secs(t),
+        load_avg(),
+        rep.done.len(),
+        rep.failed.len()
+    ));
     let _ = fs::remove_dir_all(&out_dir);
     fs::write(work.join("timings.txt"), lines.join("\n")).unwrap();
 }
@@ -1624,4 +1654,79 @@ fn real_finding_rounds() {
     };
     let (f, _, t_b) = costs.models(sample);
     eprintln!("with this round: F {f:.1} s, T_B {t_b:.1} s");
+}
+
+/// The app-level finding on the 200-photo synthetic set that `synth_finding_costs` writes with
+/// `PUW_SYNTH_SET=<folder>` (100 photos of one text, 60 of a ring, 30 of bars, 10 without a
+/// watermark; 24 MP JPEG): time to the first group, total, rounds and group sizes. By default
+/// the segmenter runs on the processor with the light profile, the proxy for a PC without a
+/// graphics card (targets: first group 120 s, all 300 s); `PUW_FIND=shipped` runs it as the
+/// app would on this machine (Mac targets: 40 s, 300 s). Aggregates only.
+/// `PUW_MODELS_DIR=$PWD/models PUW_SYNTH_SET=<folder> cargo test -p puw-app --release --test
+/// timings synth_set_finding -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing run, needs models and the synthetic set"]
+fn synth_set_finding() {
+    let Some(models) = common::models_dir() else {
+        eprintln!("skipped: PUW_MODELS_DIR not set");
+        return;
+    };
+    let Some(set) = std::env::var_os("PUW_SYNTH_SET").map(PathBuf::from) else {
+        eprintln!("skipped: PUW_SYNTH_SET not set");
+        return;
+    };
+    let shipped = std::env::var("PUW_FIND").is_ok_and(|v| v == "shipped");
+    let work = common::synth_dir()
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("local")
+        .join("timing");
+    let data = work.join("data-synth-set");
+    let _ = fs::remove_dir_all(&data);
+    let c = core(&models, &work.join("coreml-cache"), &data, Detail::Best);
+    if !shipped {
+        c.set_settings(Settings {
+            prefer_gpu: false,
+            ..c.settings()
+        })
+        .unwrap();
+    }
+    let photos = photos_in(&set);
+    let ids = add(&c, &photos);
+    // Warm: the models are loaded before the clock starts (the first-ever load is not counted).
+    c.ensure_models(
+        &[ModelKind::Segmenter, ModelKind::Face],
+        LoadPurpose::Finder,
+        &|_| {},
+    )
+    .unwrap();
+    let start = Instant::now();
+    let first: Mutex<Option<f64>> = Mutex::new(None);
+    let ev = |e: ProgressEvent| {
+        if let ProgressEvent::Finding { groups, .. } = e
+            && !groups.is_empty()
+        {
+            first.lock().unwrap().get_or_insert(secs(start));
+        }
+    };
+    let r = c.find_groups(&ev).unwrap();
+    let total = secs(start);
+    let first = first.lock().unwrap().expect("a group was made");
+    let b = c.board();
+    let mut sizes: Vec<usize> = b.groups.iter().map(|g| g.photos.len()).collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    eprintln!(
+        "synth_set_finding ({}, load average {}): {} photos, first group {first:.1} s, total {total:.1} s, {r:?}; {} groups {sizes:?}, {} not grouped, {} \"?\"",
+        if shipped {
+            "as shipped"
+        } else {
+            "light, processor only"
+        },
+        load_avg(),
+        ids.len(),
+        b.groups.len(),
+        b.not_grouped.len(),
+        b.unsure
+    );
 }
