@@ -1,5 +1,5 @@
 export type Action =
-  | 'move'
+  | 'hand'
   | 'brush'
   | 'eraser'
   | 'rect'
@@ -30,7 +30,7 @@ export function actionFor(e: KeyEvent, isMac: boolean): Action | null {
     return null;
   }
   switch (key) {
-    case 'h': return 'move';
+    case 'h': return 'hand';
     case 'b': return 'brush';
     case 'e': return 'eraser';
     case 'r': return 'rect';

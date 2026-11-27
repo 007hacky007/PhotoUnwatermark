@@ -51,7 +51,7 @@
   import Editor from '../lib/editor/Editor.svelte';
   import { keepFocus } from '../lib/editor/keys';
   import { isEmpty, type Area, type Rect } from '../lib/editor/paint';
-  import { IDENTITY, type OuterHistory } from '../lib/editor/shared';
+  import { fromPlacement, IDENTITY, type OuterHistory } from '../lib/editor/shared';
   import type { ProgressEvent, UserError } from '../lib/types';
   import type { Wizard } from '../lib/wizard.svelte';
 
@@ -269,7 +269,7 @@
       placement = p;
       kind = p?.status ?? 'empty';
       note = kind === 'unsure' ? 'unsure' : kind === 'notFound' ? 'notFound' : null;
-      editor.setArea(p ? s.shared.viewOn(p, size.width, size.height) : blank(size.width, size.height));
+      editor.setArea(p ? s.shared.viewOn(fromPlacement(p), size.width, size.height) : blank(size.width, size.height));
       loaded = true;
     } catch (e) {
       if (mine !== shown) return;
@@ -292,7 +292,9 @@
   function commit(dirty: Rect) {
     const view = editor?.getArea();
     if (!strip || !placement || !view) return;
-    strip.shared.carryBack(placement, view, dirty);
+    // Only a found placement takes strokes (an unsure one is shown, not painted on).
+    const spot = placement.status === 'found' ? fromPlacement(placement) : null;
+    if (spot) strip.shared.carryBack(spot, view, dirty);
     drawingChanged();
   }
 
@@ -309,7 +311,7 @@
     const view = editor.getArea();
     if (!view) return;
     if (s.placed.has(id)) s.placed.set(id, { p: placement, revision: s.shared.revision });
-    editor.showArea(s.shared.viewOn(placement, view.w, view.h));
+    editor.showArea(s.shared.viewOn(fromPlacement(placement), view.w, view.h));
   }
 
   /** The area on screen, or null (with the hint shown) when there is nothing to send. */

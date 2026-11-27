@@ -4,7 +4,7 @@
   // canvas the size of the box for the brush outline and the rectangle being dragged; then the
   // magnifier. While painting, only the changed rectangle of the red layer is redrawn (once per
   // frame) and nothing reactive changes, so the page never renders again mid-stroke.
-  import { onMount, untrack } from 'svelte';
+  import { onMount, untrack, type Snippet } from 'svelte';
   import { imageUrl } from '../api';
   import { copy } from '../copy';
   import type { PhotoId } from '../types';
@@ -31,9 +31,11 @@
     onCommit?: (dirty: Rect) => void;
     /** False: brush, eraser and rectangle do nothing; zoom, pan, Space and the magnifier still work. */
     paintable?: boolean;
+    /** Drawn over the photo with the current view (a move box, say). While given, brush, eraser and rectangle do nothing; Hand, zoom, Space and the magnifier still work. */
+    overlay?: Snippet<[View]>;
   };
 
-  let { photoId, onChange, active = true, outer, onCommit, paintable = true }: Props = $props();
+  let { photoId, onChange, active = true, outer, onCommit, paintable = true, overlay }: Props = $props();
 
   const isMac = /Mac|iPhone|iPad/.test(navigator.userAgent);
 
@@ -54,6 +56,8 @@
   /** The photo the red layer belongs to. Until setArea brings the new photo's area, the old one is not shown or edited. */
   let shownFor: PhotoId | null = $state(null);
   const stale = $derived(shownFor !== photoId);
+  /** Brush, eraser and rectangle work: the editor is paintable and nothing is drawn over the photo. */
+  const painting = $derived(paintable && !overlay);
   const hideRed = $derived(space && !panning && !stroking);
   const canUndo = $derived.by(() => (void steps, outer ? outer.canUndo() : (red?.history.canUndo ?? false)));
   const canRedo = $derived.by(() => (void steps, outer ? outer.canRedo() : (red?.history.canRedo ?? false)));
@@ -83,6 +87,11 @@
   /** The area being edited (the same object it was given, changed in place), or null before setArea. */
   export function getArea(): Area | null {
     return stale ? null : (red?.area ?? null);
+  }
+
+  /** Where the photo is on screen now: screen = image * scale + (x, y). */
+  export function getView(): View {
+    return { ...view };
   }
 
   /** Shows `a` (at edit size) as the red layer of the current photo; undo starts afresh. */
@@ -167,7 +176,7 @@
 
   // Anything that changes what the outline or the magnifier shows.
   $effect(() => {
-    void [view, tool, size, loupeOn, loupeMag, hideRed, panning, stale, paintable];
+    void [view, tool, size, loupeOn, loupeMag, hideRed, panning, stale, painting];
     untrack(redraw);
   });
 
@@ -248,11 +257,11 @@
     if (stroke || !red?.area || !active || stale) return;
     const [px, py] = local(e);
     pointer = { x: px, y: py };
-    if (e.button === 1 || (e.button === 0 && (space || tool === 'move'))) {
+    if (e.button === 1 || (e.button === 0 && (space || tool === 'hand'))) {
       stroke = { kind: 'pan', sx: px, sy: py, from: { ...view } };
       panning = true;
     } else if (e.button === 0) {
-      if (!paintable) return;
+      if (!painting) return;
       const [ix, iy] = toImage(view, px, py);
       if (tool === 'rect') {
         stroke = { kind: 'rect', start: [ix, iy], end: [ix, iy] };
@@ -354,7 +363,7 @@
     if (!ctx) return;
     if (drawn) ctx.clearRect(drawn.x, drawn.y, drawn.w, drawn.h);
     drawn = null;
-    if (!pointer || !red?.area || stale || panning || !paintable || tool === 'move' || (space && !stroke)) return;
+    if (!pointer || !red?.area || stale || panning || !painting || tool === 'hand' || (space && !stroke)) return;
     if (stroke?.kind === 'rect') {
       const [ax, ay] = toScreen(view, ...stroke.start);
       const [bx, by] = toScreen(view, ...stroke.end);
@@ -388,7 +397,7 @@
       boxH,
       viewScale: view.scale,
       mag: loupeMag,
-      brush: tool === 'rect' || tool === 'move' ? null : size / 2,
+      brush: tool === 'rect' || tool === 'hand' ? null : size / 2,
       rect: rect && { x: rect.start[0], y: rect.start[1], w: rect.end[0] - rect.start[0], h: rect.end[1] - rect.start[1] },
     });
   }
@@ -417,7 +426,7 @@
 
   function run(action: Action) {
     switch (action) {
-      case 'move':
+      case 'hand':
       case 'brush':
       case 'eraser':
       case 'rect':
@@ -481,7 +490,7 @@
     bind:this={stage}
     class="stage"
     class:rect={tool === 'rect'}
-    class:grab={space || tool === 'move'}
+    class:grab={space || tool === 'hand'}
     class:panning
     role="application"
     aria-label={copy.editor.photo}
@@ -505,6 +514,9 @@
       ></canvas>
     </div>
     <canvas bind:this={cursorCanvas} class="outline" style:width="{boxW}px" style:height="{boxH}px"></canvas>
+    {#if overlay && !stale && dims}
+      <div class="overlay">{@render overlay(view)}</div>
+    {/if}
     <Loupe bind:this={loupe} />
     {#if photoFailed}
       <p class="error" role="alert">{copy.checkWatermark.photoFailed}</p>
@@ -561,6 +573,12 @@
     position: absolute;
     top: 0;
     left: 0;
+    pointer-events: none;
+  }
+  /* Passes pointers through; what it holds takes the ones it needs. */
+  .overlay {
+    position: absolute;
+    inset: 0;
     pointer-events: none;
   }
   .error {

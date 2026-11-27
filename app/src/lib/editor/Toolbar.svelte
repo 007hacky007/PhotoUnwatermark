@@ -45,7 +45,7 @@
   const e = copy.editor;
   const k = copy.editor.keys;
   const tools: { id: Tool; name: string; key: string }[] = [
-    { id: 'move', name: copy.tools.move, key: k.move },
+    { id: 'hand', name: copy.tools.hand, key: k.hand },
     { id: 'brush', name: copy.tools.brush, key: k.brush },
     { id: 'eraser', name: copy.tools.eraser, key: k.eraser },
     { id: 'rect', name: copy.tools.rectangle, key: k.rectangle },

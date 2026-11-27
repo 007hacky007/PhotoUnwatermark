@@ -306,7 +306,7 @@ export const copy = {
     nextFailed: 'The next watermark could not be looked for.',
   },
   tools: {
-    move: 'Move',
+    hand: 'Hand',
     brush: 'Brush',
     eraser: 'Eraser',
     rectangle: 'Rectangle',
@@ -320,7 +320,7 @@ export const copy = {
     withKey: (name: string, key: string) => `${name} (${key})`,
     /** The keys shown in those hints; the undo keys depend on the system. */
     keys: {
-      move: 'H',
+      hand: 'H',
       brush: 'B',
       eraser: 'E',
       rectangle: 'R',

@@ -24,10 +24,11 @@ vi.mock('../lib/api', () => ({
 
 import * as api from '../lib/api';
 import { copy } from '../lib/copy';
-import { SharedDrawing } from '../lib/editor/shared';
+import { fromPlacement, SharedDrawing } from '../lib/editor/shared';
 import { tag } from '../lib/tickets';
 import { createWizard, type Wizard } from '../lib/wizard.svelte';
 import CheckWatermark from '../screens/CheckWatermark.svelte';
+import EditorOverlayHost from './EditorOverlayHost.svelte';
 import { assertPlainText } from './plainText';
 
 const editSize = vi.mocked(api.editSize);
@@ -59,7 +60,7 @@ const full = () => new Uint8Array(W * H).fill(255);
 const placed = (status: Placed, dx = 0, dy = 0): StripPlacement => ({ status, scaleX: 1, scaleY: 1, dx, dy });
 /** The view of `drawing` (reference size) on a W x H photo placed with `p`. */
 const viewOf = (drawing: Uint8Array, p: StripPlacement) =>
-  new SharedDrawing({ w: W, h: H, data: drawing.slice() }).viewOn(p, W, H).data;
+  new SharedDrawing({ w: W, h: H, data: drawing.slice() }).viewOn(fromPlacement(p), W, H).data;
 
 /**
  * Step 2 for a set whose sample is `outcome`, with `areas` as each photo's stored area. `as`
@@ -806,7 +807,7 @@ describe('Check the watermark', () => {
   it('moveToolDragsThePhotoWithoutPainting', async () => {
     await openSet({ 1: someArea() });
     await fireEvent.keyDown(window, { key: 'h' });
-    expect(pressed(copy.tools.move)).toBe('true');
+    expect(pressed(copy.tools.hand)).toBe('true');
     expect(pressed(copy.tools.brush)).toBe('false');
     const before = sheet().style.transform;
     const stage = screen.getByRole('application');
@@ -818,9 +819,71 @@ describe('Check the watermark', () => {
     expect(redPixels()).toEqual(someArea());
     // The tool button works too.
     await fireEvent.click(button(copy.tools.brush));
-    expect(pressed(copy.tools.move)).toBe('false');
-    await fireEvent.click(button(copy.tools.move));
-    expect(pressed(copy.tools.move)).toBe('true');
+    expect(pressed(copy.tools.hand)).toBe('false');
+    await fireEvent.click(button(copy.tools.hand));
+    expect(pressed(copy.tools.hand)).toBe('true');
+  });
+
+  it('handToolIsCalledHand', async () => {
+    await openSet({ 1: someArea() });
+    expect(copy.tools.hand).toBe('Hand');
+    expect(button(copy.tools.hand).title).toBe('Hand (H)');
+    expect(screen.queryByRole('button', { name: 'Move' })).toBeNull();
+  });
+
+  it('overlayGetsTheView', async () => {
+    render(EditorOverlayHost, { area: { w: W, h: H, data: someArea() } });
+    const o = await screen.findByTestId('overlay-view');
+    const scale = () => Number(screen.getByTestId('overlay-view').dataset.scale);
+    expect(scale()).toBeGreaterThan(0);
+    // The overlay's view is the editor's: the sheet carries the same transform.
+    const s0 = scale();
+    expect(sheet().style.transform).toContain(`scale(${s0})`);
+    expect(o.dataset.x).toBeDefined();
+    await fireEvent.keyDown(window, { key: '1' });
+    await waitFor(() => expect(scale()).toBe(1));
+    expect(sheet().style.transform).toContain('scale(1)');
+    // The move box is drawn in the overlay.
+    expect(screen.getByTestId('move-box')).toBeTruthy();
+  });
+
+  it('noPaintingUnderAnOverlay', async () => {
+    const onCommit = vi.fn();
+    render(EditorOverlayHost, { area: { w: W, h: H, data: empty() }, onCommit });
+    await screen.findByTestId('overlay-view');
+    for (const key of ['b', 'e', 'r']) {
+      await fireEvent.keyDown(window, { key });
+      await paint();
+    }
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(button(copy.editor.undo).disabled).toBe(true);
+    // Hand and zoom still work.
+    await fireEvent.keyDown(window, { key: 'h' });
+    const before = sheet().style.transform;
+    await paint();
+    await fireEvent.keyDown(window, { key: '+' });
+    expect(sheet().style.transform).not.toBe(before);
+  });
+
+  it('theMoveBoxReportsItsDrag', async () => {
+    render(EditorOverlayHost, { area: { w: W, h: H, data: empty() } });
+    await screen.findByTestId('overlay-view');
+    for (let i = 0; i < 9; i++) await fireEvent.keyDown(window, { key: '+' });
+    const svg = screen.getByTestId('move-box');
+    const out = screen.getByTestId('changes');
+    svg.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+    const view = screen.getByTestId('overlay-view');
+    const sc = Number(view.dataset.scale);
+    const vx = Number(view.dataset.x);
+    const vy = Number(view.dataset.y);
+    // The box covers the photo, zoomed in far enough that its middle is clear of every handle:
+    // press there and drag one photo pixel right.
+    const at = (px: number, py: number) => ({ pointerId: 5, button: 0, clientX: vx + px * sc, clientY: vy + py * sc, pointerType: 'mouse' });
+    await fireEvent.pointerDown(svg, at(2, 1.5));
+    await fireEvent.pointerMove(svg, at(3, 1.5));
+    expect(out.dataset.last).toBe('1,0');
+    await fireEvent.pointerUp(svg, at(3, 1.5));
+    expect(out.dataset.ended).toBe('1,0');
   });
 
   it('placingShowsAnOverlayOverTheDimmedPhoto', async () => {
