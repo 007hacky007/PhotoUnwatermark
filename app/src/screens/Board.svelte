@@ -10,18 +10,23 @@
   import {
     boardState,
     editSize,
+    getSavedShape,
     imageUrl,
     listPhotos,
     lookForMore,
+    moveAll,
     movePhotos,
     preview,
     putDraft,
     putShape,
+    resetSpot,
     setCurrent,
+    setSpot,
     showPhoto,
     undoMove,
   } from '../lib/api';
   import { drawingOf, touch } from '../lib/board/drawings.svelte';
+  import CopyFrom from '../lib/board/CopyFrom.svelte';
   import FindingStrip from '../lib/board/FindingStrip.svelte';
   import MoveMenu from '../lib/board/MoveMenu.svelte';
   import Rows from '../lib/board/Rows.svelte';
@@ -31,11 +36,14 @@
   import BeforeAfter from '../lib/components/BeforeAfter.svelte';
   import DeviceChip from '../lib/components/DeviceChip.svelte';
   import Waiting from '../lib/components/Waiting.svelte';
-  import { invert, type Pt } from '../lib/editor/affine';
+  import { andThen, IDENTITY_SPOT, invert, scaleAbout, shift, type Pt } from '../lib/editor/affine';
   import Editor from '../lib/editor/Editor.svelte';
   import { keepFocus } from '../lib/editor/keys';
+  import MoveBox from '../lib/editor/MoveBox.svelte';
+  import { boxFor } from '../lib/editor/moveBox';
   import { isEmpty, type Area, type Rect } from '../lib/editor/paint';
-  import type { OuterHistory, SharedDrawing } from '../lib/editor/shared';
+  import { SharedDrawing, type OuterHistory } from '../lib/editor/shared';
+  import type { View } from '../lib/editor/view';
   import { copy } from '../lib/copy';
   import { finding } from '../lib/finding.svelte';
   import { stopJob } from '../lib/jobs.svelte';
@@ -48,6 +56,8 @@
     PhotoId,
     PhotoInfo,
     ProgressEvent,
+    SavedInfo,
+    Spot,
     UserError,
   } from '../lib/types';
   import type { Wizard } from '../lib/wizard.svelte';
@@ -338,7 +348,7 @@
   let failed: Target = $state.raw(null);
   let hint = $state(false);
   /** edit: painting; previewing and looking: a job runs; preview: before and after. */
-  let phase: 'edit' | 'previewing' | 'preview' | 'looking' = $state('edit');
+  let phase: 'edit' | 'previewing' | 'preview' | 'looking' | 'reading' = $state('edit');
   let sentence: string = $state(copy.checkWatermark.trying);
   let fraction: number | null = $state(null);
   let version = $state(0);
@@ -405,6 +415,11 @@
       const keep = id !== null && id === lastPhoto;
       lastPhoto = id;
       lastEntry = entry;
+      // The board has the new spot (or another photo shows): what was held for the move box ends.
+      override = null;
+      live = null;
+      copying = null;
+      listOpen = false;
       if (id === null) {
         seq++;
         loaded = false;
@@ -432,26 +447,33 @@
   // Strokes, undo and redo are kept in order; each sends the drawing as it is when its turn comes.
   let saving: Promise<void> = Promise.resolve();
 
-  function send(s: Shared) {
+  /**
+   * Sends the drawing; `back` takes the step just made out of it again when that fails and no
+   * later step is waiting (a later step sends the whole drawing, this one with it).
+   */
+  function send(s: Shared, back: () => boolean) {
+    const mine = s.drawing.revision;
     saving = saving.then(async () => {
       try {
         await putShape(s.group, s.width, s.height, s.drawing.area.data.slice());
         touch(s.group);
         refresher.now();
       } catch {
+        if (s.drawing.revision === mine && back()) drawingChanged(s, false);
         error = copy.board.shapeFailed;
       }
     });
   }
 
   /** The drawing changed: it shows again on the photo on screen (zoom and pan kept), and goes to the app. */
-  function drawingChanged(s: Shared, sendIt = true) {
+  function drawingChanged(s: Shared, sendIt = true, back: () => boolean = () => s.drawing.undo()) {
     const t = target;
     const view = editor?.getArea();
+    drawingRev++;
     if (t?.kind === 'photo' && t.group.number === s.group && view && editor) {
       editor.showArea(s.drawing.viewOn(t.photo.spot, view.w, view.h));
     }
-    if (sendIt) send(s);
+    if (sendIt) send(s, back);
   }
 
   function commit(dirty: Rect) {
@@ -468,11 +490,11 @@
     canRedo: () => shared?.drawing.canRedo() ?? false,
     undo: () => {
       const s = shared;
-      if (s?.drawing.undo()) drawingChanged(s);
+      if (s?.drawing.undo()) drawingChanged(s, true, () => s.drawing.redo());
     },
     redo: () => {
       const s = shared;
-      if (s?.drawing.redo()) drawingChanged(s);
+      if (s?.drawing.redo()) drawingChanged(s, true, () => s.drawing.undo());
     },
   };
 
@@ -483,7 +505,195 @@
   }
 
   const editing = $derived(phase === 'edit');
-  const previewable = $derived(loaded && target?.kind === 'photo' && editing && !finding.running);
+  // Move drawing tools and Copy drawing from.
+  type Tool = 'this' | 'all' | null;
+  /** A drawing being copied in: where it sits on the photo now (`m`, source pixels to photo edit pixels) and the change of a drag in progress. */
+  type Copying = { source: Area; src: SharedDrawing; bounds: Rect; base: Uint8Array; m: Spot; live: Spot | null };
+  let tool: Tool = $state(null);
+  /** The change of a drag in progress, in the photo's edit pixels. */
+  let live: Spot | null = $state.raw(null);
+  /** The spot just sent, until the board has it. */
+  let override: Spot | null = $state.raw(null);
+  let copying: Copying | null = $state.raw(null);
+  let listOpen = $state(false);
+  /** Grows when the shared drawing changed, so what is derived from it is made again. */
+  let drawingRev = $state(0);
+
+  const shownBase = $derived(override ?? (target?.kind === 'photo' ? target.photo.spot : IDENTITY_SPOT));
+  const shownSpot = $derived(live === null ? shownBase : andThen(shownBase, live));
+  const toolOn = $derived.by(() => {
+    const t = target;
+    return tool !== null && t?.kind === 'photo' && paintable && loaded && editing && shared?.group === t.group.number;
+  });
+  const drawnBounds = $derived.by(() => {
+    void drawingRev;
+    return toolOn && shared ? shared.drawing.bounds() : null;
+  });
+  const moveBox = $derived(drawnBounds === null ? null : boxFor(drawnBounds, shownSpot));
+  const copyBox = $derived.by(() => {
+    const c: Copying | null = copying;
+    return c === null ? null : boxFor(c.bounds, andThen(c.m, c.live ?? IDENTITY_SPOT));
+  });
+  const copyable = $derived.by(() => {
+    const t = target;
+    return t?.kind === 'photo' && board !== null ? board.groups.filter((g) => g.hasDrawing && g.number !== t.group.number) : [];
+  });
+
+  const isStill = (d: Spot) =>
+    Math.abs(d.a - 1) + Math.abs(d.b) + Math.abs(d.c) + Math.abs(d.d) + Math.abs(d.e - 1) + Math.abs(d.f) < 1e-9;
+
+  /** The shared drawing on the shown photo with spot `m`, zoom and pan kept. */
+  function showSpot(m: Spot) {
+    const s = shared;
+    const view = editor?.getArea();
+    if (s && view && editor) editor.showArea(s.drawing.viewOn(m, view.w, view.h));
+  }
+
+  function toggleTool(next: 'this' | 'all') {
+    tool = tool === next ? null : next;
+    if (tool !== null && copying !== null) cancelCopy();
+    listOpen = false;
+  }
+
+  function toolChange(d: Spot) {
+    live = d;
+    showSpot(shownSpot);
+  }
+
+  async function toolEnd(d: Spot) {
+    const t = target;
+    live = null;
+    if (t?.kind !== 'photo') return;
+    const base = override ?? t.photo.spot;
+    if (isStill(d)) return showSpot(base);
+    const next = andThen(base, d);
+    const delta = andThen(next, invert(base) ?? IDENTITY_SPOT);
+    override = next;
+    showSpot(next);
+    error = null;
+    try {
+      if (tool === 'all') await moveAll(t.group.number, delta);
+      else await setSpot(t.group.number, t.photo.id, next);
+      touch(t.group.number);
+      refresher.now();
+    } catch (e) {
+      override = null;
+      showSpot(t.photo.spot);
+      messageFor(null, e, copy.board.moveFailed);
+    }
+  }
+
+  async function putBack() {
+    const t = target;
+    if (t?.kind !== 'photo') return;
+    error = null;
+    try {
+      await resetSpot(t.group.number, t.photo.id);
+      touch(t.group.number);
+      refresher.now();
+    } catch (e) {
+      messageFor(null, e, copy.board.moveFailed);
+    }
+  }
+
+  /** Places `source` (a drawing at its own size) on the shown photo, as big as fits and centred. */
+  function startCopy(source: Area) {
+    const t = target;
+    const s = shared;
+    const view = editor?.getArea();
+    const src = new SharedDrawing(source);
+    const bounds = src.bounds();
+    if (t?.kind !== 'photo' || !s || !view || bounds === null) {
+      error = copy.board.loadFailed;
+      return;
+    }
+    const k = Math.min(view.w / source.w, view.h / source.h);
+    const m = andThen(scaleAbout(k, k, 0, 0), shift((view.w - k * source.w) / 2, (view.h - k * source.h) / 2));
+    tool = null;
+    error = null;
+    copying = { source, src, bounds, base: s.drawing.viewOn(t.photo.spot, view.w, view.h).data, m, live: null };
+    showCopy();
+  }
+
+  /** The red layer: the drawing as it is, with the copy added where it sits now. */
+  function showCopy() {
+    const c = copying;
+    const view = editor?.getArea();
+    if (!c || !view || !editor) return;
+    const extra = c.src.viewOn(andThen(c.m, c.live ?? IDENTITY_SPOT), view.w, view.h).data;
+    const data = c.base.slice();
+    for (let i = 0; i < data.length; i++) if (extra[i] !== 0) data[i] = 255;
+    editor.showArea({ w: view.w, h: view.h, data });
+  }
+
+  function copyChange(d: Spot) {
+    if (copying === null) return;
+    copying = { ...copying, live: d };
+    showCopy();
+  }
+
+  function copyEnd(d: Spot) {
+    if (copying === null) return;
+    copying = { ...copying, m: isStill(d) ? copying.m : andThen(copying.m, d), live: null };
+    showCopy();
+  }
+
+  function cancelCopy() {
+    copying = null;
+    if (target?.kind === 'photo') showSpot(target.photo.spot);
+  }
+
+  function addCopy() {
+    const c = copying;
+    const t = target;
+    const s = shared;
+    const inv = t?.kind === 'photo' ? invert(t.photo.spot) : null;
+    if (!c || t?.kind !== 'photo' || !s || !inv) return;
+    copying = null;
+    if (s.drawing.paste(c.source, andThen(c.m, inv))) drawingChanged(s);
+    else showSpot(t.photo.spot);
+  }
+
+  function normalized(bytes: Uint8Array): Uint8Array {
+    for (let i = 0; i < bytes.length; i++) if (bytes[i] !== 0) bytes[i] = 255;
+    return bytes;
+  }
+
+  async function copyFromGroup(g: BoardGroup) {
+    listOpen = false;
+    try {
+      const d = await drawingOf(g.number, g.frame.width, g.frame.height);
+      startCopy(d.area);
+    } catch {
+      error = copy.board.loadFailed;
+    }
+  }
+
+  async function copyFromSaved(info: SavedInfo) {
+    listOpen = false;
+    const mine = ++jobNumber;
+    error = null;
+    phase = 'reading';
+    setBusy(true);
+    try {
+      const read = getSavedShape(info.id);
+      running = read;
+      const bytes = await read;
+      if (mine !== jobNumber) return;
+      if (bytes.length !== info.width * info.height) throw new Error('wrong size');
+      phase = 'edit';
+      setBusy(false);
+      await tick();
+      startCopy({ w: info.width, h: info.height, data: normalized(bytes) });
+    } catch (e) {
+      if (mine !== jobNumber) return;
+      setBusy(false);
+      phase = 'edit';
+      messageFor(null, e, copy.board.loadFailed);
+    }
+  }
+
+  const previewable = $derived(loaded && target?.kind === 'photo' && editing && !finding.running && copying === null);
   const canLookFor = $derived(currentGroup !== null && currentGroup.hasDrawing && (board?.notGrouped.length ?? 0) > 0);
 
   async function runPreview() {
@@ -578,7 +788,7 @@
 
   onMount(() => () => {
     jobNumber++;
-    if (phase === 'previewing' || phase === 'looking') {
+    if (phase === 'previewing' || phase === 'looking' || phase === 'reading') {
       if (running !== null) void stopJob(running);
     }
     setBusy(false);
@@ -591,6 +801,14 @@
 </script>
 
 <svelte:window onpointermove={pointerMove} onpointerup={pointerUp} onpointercancel={pointerCancel} />
+
+{#snippet overlayBox(v: View)}
+  {#if copyBox !== null}
+    <MoveBox box={copyBox} view={v} onChange={copyChange} onEnd={copyEnd} />
+  {:else if moveBox !== null}
+    <MoveBox box={moveBox} view={v} onChange={toolChange} onEnd={(d) => void toolEnd(d)} />
+  {/if}
+{/snippet}
 
 <section class="board">
   <div class="editor" data-region="editor">
@@ -612,10 +830,13 @@
           {outer}
           onCommit={commit}
           paintable={paintable && loaded}
+          overlay={copyBox !== null || toolOn ? overlayBox : undefined}
         />
       </div>
     {/if}
-    {#if phase === 'previewing'}
+    {#if phase === 'reading'}
+      <Waiting sentence={copy.board.readingSaved} fraction={null} cancelLabel={copy.board.stop} onCancel={stopPreview} />
+    {:else if phase === 'previewing'}
       <Waiting {sentence} {fraction} cancelLabel={copy.board.stop} onCancel={stopPreview} />
     {:else if phase === 'looking'}
       <Waiting {sentence} {fraction} cancelLabel={copy.board.stop} onCancel={stopLooking} />
@@ -660,6 +881,51 @@
           <span class="reason" id="editor-waiting">{copy.finding.waiting}</span>
         {/if}
       </div>
+    {/if}
+    {#if editing && target?.kind === 'photo' && target.group.hasDrawing}
+      <div class="actions">
+        {#if copying === null}
+          <button
+            type="button"
+            aria-pressed={tool === 'this'}
+            disabled={!paintable || !loaded}
+            onmousedown={keepFocus}
+            onclick={() => toggleTool('this')}>{copy.board.moveThis}</button
+          >
+          <button
+            type="button"
+            aria-pressed={tool === 'all'}
+            disabled={!paintable || !loaded}
+            onmousedown={keepFocus}
+            onclick={() => toggleTool('all')}>{copy.board.moveAll}</button
+          >
+        {/if}
+        {#if target.photo.moved}
+          <button type="button" onmousedown={keepFocus} onclick={putBack}>{copy.board.putBack}</button>
+        {/if}
+      </div>
+    {/if}
+    {#if editing && target?.kind === 'photo'}
+      <div class="actions">
+        {#if copying !== null}
+          <button type="button" onmousedown={keepFocus} onclick={addCopy}>{copy.board.copyAdd}</button>
+          <button type="button" onmousedown={keepFocus} onclick={cancelCopy}>{copy.board.copyCancel}</button>
+        {:else}
+          <button
+            type="button"
+            aria-expanded={listOpen}
+            disabled={!paintable || !loaded}
+            onmousedown={keepFocus}
+            onclick={() => (listOpen = !listOpen)}>{copy.board.copyFrom}</button
+          >
+        {/if}
+      </div>
+      {#if listOpen && copying === null}
+        <CopyFrom groups={copyable} onGroup={(g) => void copyFromGroup(g)} onSaved={(i) => void copyFromSaved(i)} />
+      {/if}
+    {/if}
+    {#if toolOn || copying !== null}
+      <p class="note">{copy.board.boxHint}</p>
     {/if}
   </div>
 

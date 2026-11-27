@@ -215,6 +215,7 @@ export const copy = {
     copyFrom: 'Copy drawing from...',
     copyAdd: "Add to this group's drawing",
     copyCancel: 'Cancel',
+    readingSaved: 'Getting the saved watermark...',
     copySaved: (name: string) => `Saved: ${name}`,
     preview: 'Preview on this photo',
     stop: 'Stop',
