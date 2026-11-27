@@ -261,4 +261,38 @@ mod tests {
         let back: Spot = serde_json::from_value(json).unwrap();
         assert_eq!(back, s);
     }
+
+    #[test]
+    fn spot_fields_follow_the_plan_order() {
+        let s = Spot {
+            a: 2.0,
+            b: 3.0,
+            c: 5.0,
+            d: 7.0,
+            e: 11.0,
+            f: 13.0,
+        };
+        assert_eq!(s.apply(1.0, 1.0), (10.0, 31.0));
+
+        let m = Spot::shift(4.0, 9.0);
+        assert_eq!(
+            (m.a, m.b, m.c, m.d, m.e, m.f),
+            (1.0, 0.0, 4.0, 0.0, 1.0, 9.0)
+        );
+
+        let next = Spot {
+            a: 1.0,
+            b: 2.0,
+            c: 3.0,
+            d: 4.0,
+            e: 5.0,
+            f: 6.0,
+        };
+        let both = s.then(&next);
+        assert_eq!(
+            (both.a, both.b, both.c, both.d, both.e, both.f),
+            (16.0, 25.0, 34.0, 43.0, 67.0, 91.0)
+        );
+        assert_eq!(both.apply(1.0, 1.0), next.apply(10.0, 31.0));
+    }
 }
