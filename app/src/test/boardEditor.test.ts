@@ -331,9 +331,9 @@ describe('Board editor', () => {
     emit({ phase: 'loadingModels', fraction: 0.3, which: 'remover' });
     expect(await screen.findByText(copy.loading.remover)).toBeTruthy();
     emit({ phase: 'preview', fraction: 0.5 });
-    expect(await screen.findByText(copy.checkWatermark.trying)).toBeTruthy();
+    expect(await screen.findByText(copy.board.trying)).toBeTruthy();
     finish();
-    const back = await screen.findByRole('button', { name: copy.checkWatermark.backToEditing });
+    const back = await screen.findByRole('button', { name: copy.board.backToEditing });
     const images = [...document.querySelectorAll('img')].map((i) => i.getAttribute('src'));
     expect(images).toContain('puw://edit/2');
     expect(images.some((src) => /^puw:\/\/preview\/2\?v=\d+$/.test(src ?? ''))).toBe(true);
@@ -355,7 +355,7 @@ describe('Board editor', () => {
   it('previewOfAnEmptyDrawingAsksForOne', async () => {
     await open({ shape: empty() });
     await fireEvent.click(button(copy.board.preview));
-    expect(await screen.findByText(copy.checkWatermark.emptyArea)).toBeTruthy();
+    expect(await screen.findByText(copy.board.emptyArea)).toBeTruthy();
     expect(preview).not.toHaveBeenCalled();
   });
 
@@ -380,7 +380,7 @@ describe('Board editor', () => {
     await start();
     expect(lookForMore).toHaveBeenCalledWith(1, expect.any(Function));
     expect(screen.getByText(copy.board.looking(0, 2))).toBeTruthy();
-    emit({ phase: 'looking', done: 1, total: 2 });
+    emit({ phase: 'matching', done: 1, total: 2 });
     expect(await screen.findByText(copy.board.looking(1, 2))).toBeTruthy();
     const before = reads();
     await fireEvent.click(button(copy.board.stop));
@@ -489,7 +489,7 @@ describe('Board editor', () => {
     await fireEvent.click(thumb(1));
     await waitFor(() => expect(screen.getByText(copy.board.banner(1, 2))).toBeTruthy());
     await fireEvent.click(button(copy.board.lookFor(2)));
-    emit({ phase: 'looking', done: 1, total: 2 });
+    emit({ phase: 'matching', done: 1, total: 2 });
     await screen.findByText(copy.board.looking(1, 2));
     assertPlainText(container);
     await fireEvent.click(button(copy.board.stop));
@@ -659,6 +659,90 @@ describe('Board editor', () => {
     expect(redPixels()).toEqual(viewOf(someArea(), SHIFTED));
     expect(button(copy.editor.undo).disabled).toBe(true);
     expect(putShape).not.toHaveBeenCalled();
+  });
+
+  it('spaceStillHidesRedAfterClickingButtons', async () => {
+    preview.mockResolvedValue();
+    await open();
+    await spaceDown();
+    expect(redLayer().style.visibility).toBe('hidden');
+    await spaceUp();
+    expect(redLayer().style.visibility).toBe('visible');
+    // The same after Preview and "Back to editing".
+    await fireEvent.click(button(copy.board.preview));
+    await fireEvent.click(await screen.findByRole('button', { name: copy.board.backToEditing }));
+    await spaceDown();
+    expect(redLayer().style.visibility).toBe('hidden');
+    await spaceUp();
+  });
+
+  it('spaceIsReleasedOnWindowBlur', async () => {
+    await open();
+    await spaceDown();
+    expect(redLayer().style.visibility).toBe('hidden');
+    await fireEvent.blur(window);
+    expect(redLayer().style.visibility).toBe('visible');
+  });
+
+  it('spaceDuringAStrokeKeepsRed', async () => {
+    await open();
+    const stage = screen.getByRole('application');
+    await fireEvent.pointerDown(stage, { pointerId: 1, button: 0, clientX: 0, clientY: 0, pointerType: 'mouse' });
+    await spaceDown();
+    expect(redLayer().style.visibility).toBe('visible');
+    await fireEvent.pointerUp(stage, { pointerId: 1, button: 0, clientX: 0, clientY: 0, pointerType: 'mouse' });
+    await spaceUp();
+    expect(button(copy.editor.undo).disabled).toBe(false);
+  });
+
+  it('previewUrlChangesAcrossMounts', async () => {
+    preview.mockResolvedValue();
+    const urls: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const view = await open();
+      await fireEvent.click(button(copy.board.preview));
+      await screen.findByRole('button', { name: copy.board.backToEditing });
+      urls.push(screen.getByAltText(copy.beforeAfter.after).getAttribute('src')!);
+      view.unmount();
+      forgetDrawings();
+    }
+    expect(urls[0]).toMatch(/^puw:\/\/preview\/1\?v=\d+$/);
+    expect(urls[1]).not.toBe(urls[0]);
+  });
+
+  it('handToolIsCalledHand', async () => {
+    await open();
+    expect(copy.tools.hand).toBe('Hand');
+    expect(button(copy.tools.hand).title).toBe('Hand (H)');
+    expect(screen.queryByRole('button', { name: 'Move' })).toBeNull();
+  });
+
+  it('failedDrawingLoadOffersTryAgain', async () => {
+    getShape.mockRejectedValueOnce({ message: '', details: 'gone' });
+    getShape.mockResolvedValue(someArea());
+    editSize.mockResolvedValue({ width: W, height: H });
+    boardState.mockResolvedValue(basic());
+    vi.mocked(api.listPhotos).mockResolvedValue([1, 2, 5, 6].map((id) => info(id)));
+    const wizard = createWizard();
+    wizard.go('board');
+    render(Board, { wizard });
+    expect(await screen.findByText(copy.board.areaFailed)).toBeTruthy();
+    await fireEvent.click(button(copy.board.tryAgain));
+    await ready();
+    expect(getShape).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(copy.board.areaFailed)).toBeNull();
+    expect(redPixels()).toEqual(someArea());
+  });
+
+  it('failedPhotoSizeOffersTryAgain', async () => {
+    await open();
+    editSize.mockRejectedValueOnce({ message: '', details: 'gone' });
+    await fireEvent.click(thumb(2));
+    expect(await screen.findByText(copy.board.areaFailed)).toBeTruthy();
+    await fireEvent.click(await screen.findByRole('button', { name: copy.board.tryAgain }));
+    await ready();
+    expect(editSize).toHaveBeenLastCalledWith(2);
+    expect(screen.queryByText(copy.board.areaFailed)).toBeNull();
   });
 
   it('shortcutLabelsComeFromCopy', async () => {

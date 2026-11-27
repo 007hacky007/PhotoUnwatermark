@@ -7,9 +7,6 @@ import type { GroupCount } from './types';
 export const DOWNLOAD_MEGABYTES = 690;
 
 const photos = (n: number) => `${n} ${n === 1 ? 'photo' : 'photos'}`;
-/** "38 photos have no group yet." */
-const noGroupYet = (n: number) => `${photos(n)} ${n === 1 ? 'has' : 'have'} no group yet.`;
-
 /** "Group 1: 140 photos. Group 2: 52 photos. Still looking at 38 photos." (the last when left > 0) */
 const groupSentences = (list: readonly GroupCount[], left: number): string[] => {
   const parts = list.map((g) => `Group ${g.number}: ${photos(g.photos)}.`);
@@ -19,7 +16,7 @@ const groupSentences = (list: readonly GroupCount[], left: number): string[] => 
 
 export const copy = {
   appName: 'PhotoUnwatermark',
-  /** The progress line: "1 Add photos > 2 Check the watermark > ...". */
+  /** The progress line: "1 Add photos > 2 Finding watermarks > ...". */
   steps: ['Add photos', 'Finding watermarks', 'Check the groups', 'Choose photos to clean', 'Remove', 'Done'],
   common: {
     /** When files the app downloaded are missing: back to the download. */
@@ -87,7 +84,6 @@ export const copy = {
     loadFailed: 'The saved watermarks could not be read.',
     renameFailed: 'The saved watermark could not be renamed.',
     deleteFailed: 'The saved watermark could not be deleted.',
-    useFailed: 'The saved watermark could not be used.',
   },
   about: {
     title: 'About PhotoUnwatermark',
@@ -138,7 +134,6 @@ export const copy = {
     },
     findWatermarks: 'Find watermarks',
     backToGroups: 'Back to the groups',
-    savedWatermarks: 'Saved watermarks',
     drop: 'Drop photos or a folder here',
     dropActive: 'Let go to add them',
     choosePhotos: 'Choose photos...',
@@ -147,14 +142,8 @@ export const copy = {
     remove: (name: string) => `Remove ${name}`,
     skipped: (n: number) => `${n === 1 ? '1 file was' : `${n} files were`} not added:`,
     skippedItem: (name: string, reason: string) => `${name} - ${reason}`,
-    offer: (name: string) => `These look like ${name}. Use it?`,
-    yes: 'Yes',
-    no: 'No',
-    find: 'Find the watermark →',
     removeFailed: 'The photo could not be removed from the list.',
     addFailed: 'The photos could not be added.',
-    /** While the app checks the new photos against the saved watermarks; the buttons stay usable. */
-    checkingSaved: 'Checking your saved watermarks...',
     /** While the app finishes the work that was stopped before it can go on. */
     waitingForStop: 'Finishing what was stopped first...',
   },
@@ -183,10 +172,6 @@ export const copy = {
     done: (groups: number, notGrouped: number) =>
       `Finding done: ${groups} ${groups === 1 ? 'group' : 'groups'}${notGrouped > 0 ? `, ${photos(notGrouped)} not grouped` : ''}.`,
     waiting: 'Waiting for the search to finish',
-    neutral: 'Looking for the watermark...',
-    reading: 'Reading your photos...',
-    looking: (photo: number, total: number) => `Looking for the watermark... photo ${photo} of ${total}`,
-    failed: 'The watermark could not be found.',
   },
   board: {
     banner: (n: number, k: number) =>
@@ -243,6 +228,13 @@ export const copy = {
     moveFailed: 'The photos could not be moved.',
     shapeFailed: 'The drawing could not be kept.',
     lookFailed: 'The watermark could not be looked for.',
+    /** While the app tries the removal on one photo. */
+    trying: 'Trying it on this photo...',
+    backToEditing: 'Back to editing',
+    tryAgain: 'Try again',
+    emptyArea: 'Paint the watermark area first.',
+    previewFailed: 'The preview did not work.',
+    areaFailed: 'The watermark area of this photo could not be read.',
   },
   choose: {
     heading: 'Which photos should be cleaned?',
@@ -256,58 +248,6 @@ export const copy = {
     loadFailed: 'The groups could not be shown.',
     pickFailed: 'The choice could not be saved.',
   },
-  checkWatermark: {
-    help: 'We found the watermark and painted it red. Use the Brush to paint over anything we missed and the Eraser to clean up anything that is not watermark.',
-    preview: 'Preview on this photo',
-    looksRight: 'Looks right →',
-    /** Step 3 opens one photo in the same editor. */
-    photoHelp: 'Fix the watermark area on this photo only.',
-    savePhoto: 'Save this photo',
-    emptyArea: 'Paint the watermark area first.',
-    trying: 'Trying it on this photo...',
-    backToEditing: 'Back to editing',
-    strip: 'Photos from the set',
-    stripPhoto: (n: number, total: number) => `Photo ${n} of ${total}`,
-    photoFailed: 'The photo could not be shown.',
-    areaFailed: 'The watermark area of this photo could not be read.',
-    tryAgain: 'Try again',
-    previewFailed: 'The preview did not work.',
-    confirmFailed: 'The watermark area could not be used.',
-    saveFailed: 'The photo could not be saved.',
-    /** Notes over a strip photo the shared drawing was placed on. */
-    notFoundHere: 'The watermark was not found on this photo.',
-    unsureHere: 'Not sure the watermark is here on this photo.',
-    placing: 'Finding the watermark on this photo...',
-    /** Over the photo while it is being worked out. */
-    placingWait: 'This can take a few seconds.',
-    placeFailed: 'The watermark area could not be shown on this photo.',
-  },
-  /** Watermark groups: each group is one watermark and the photos it was found on. */
-  groups: {
-    checkHeading: (n: number) => `Group ${n}: check the watermark`,
-    checkAllHeading: (n: number) => `Group ${n}: check all photos`,
-    label: (n: number) => `Group ${n}`,
-    noGroup: 'No group yet',
-    notInGroup: 'Not in a group yet',
-    /**
-     * "Group 1: 140 photos. Group 2: 52 photos. 38 photos have no group yet. 2 photos could not
-     * be opened." The last two sentences only when there are such photos.
-     */
-    line: (list: readonly { number: number; photos: number }[], leftovers: number, unreadable = 0) => {
-      const parts = list.map((g) => `Group ${g.number}: ${photos(g.photos)}.`);
-      if (leftovers > 0) parts.push(noGroupYet(leftovers));
-      if (unreadable > 0) parts.push(`${photos(unreadable)} could not be opened.`);
-      return parts.join(' ');
-    },
-    findNext: (n: number) => (n === 1 ? 'Find the next watermark in this photo' : `Find the next watermark in these ${n}`),
-    useSaved: 'Use a saved watermark...',
-    leaveOut: 'Leave them out',
-    /** Before a removal that leaves photos with no group out. */
-    confirmLeftovers: (left: number, grouped: number) =>
-      `${noGroupYet(left)} Remove from the ${photos(grouped)} in groups and leave ${left === 1 ? 'it' : `the ${left}`} out?`,
-    confirmRemove: 'Remove',
-    nextFailed: 'The next watermark could not be looked for.',
-  },
   tools: {
     hand: 'Hand',
     brush: 'Brush',
@@ -317,6 +257,7 @@ export const copy = {
   editor: {
     /** The painting surface, for screen readers. */
     photo: 'Photo with the watermark area in red',
+    photoFailed: 'The photo could not be shown.',
     toolbar: 'Painting tools',
     tools: 'Tools',
     /** A tool or button name with its keyboard shortcut, shown on hover: "Brush (B)". */
@@ -361,39 +302,6 @@ export const copy = {
     after: 'After',
     /** The handle that is dragged to compare. */
     divider: 'Before and after',
-  },
-  checkAll: {
-    /** While the watermark is looked for in every photo. */
-    finding: (done: number, total: number) => `Finding the watermark in all photos... ${done} of ${total}`,
-    /** On a photo whose check has not run yet. */
-    checking: 'Checking...',
-    findingFailed: 'The watermark could not be looked for in all photos.',
-    loadFailed: 'The photos could not be shown.',
-    tickFailed: 'The change could not be kept.',
-    list: 'Photos',
-    /** Shown while a ticked photo still has a "?". */
-    needLookHint: 'Open or untick the photos with a ?',
-    loading: 'Loading the photos...',
-    empty: 'There are no photos to check.',
-    refreshFailed: 'The photos were checked, but the list could not be shown.',
-    /** The tile button's name: the photo and what we know about it. */
-    openPhoto: (name: string, status: 'unsure' | 'notFound' | 'edited' | null) =>
-      status === null
-        ? `Open ${name}`
-        : `Open ${name}, ${status === 'unsure' ? 'not sure the watermark was found' : status === 'notFound' ? 'watermark not found' : 'checked'}`,
-    include: (name: string) => `Include ${name}`,
-    noAreaTip: 'Open this photo and paint the watermark area first.',
-    badgeUnsure: '?',
-    badgeUnsureLabel: 'Not sure the watermark was found',
-    badgeNotFound: 'Not found',
-    badgeEdited: 'Checked',
-    removeFrom: (n: number) => `Remove watermark from ${photos(n)}`,
-    /** "Found in X of Y photos. Z need a look." The second sentence only when Z > 0. */
-    summary: (found: number, total: number, needLook: number) => {
-      const first = `Found in ${found} of ${photos(total)}.`;
-      if (needLook === 0) return first;
-      return `${first} ${needLook} ${needLook === 1 ? 'needs' : 'need'} a look.`;
-    },
   },
   remove: {
     /** Before the first progress report. */

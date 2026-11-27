@@ -2,11 +2,13 @@
 
 use image::imageops;
 
-use super::step3::GRID_QUALITY;
 use super::*;
 use crate::board::{BoardState, JoinAs, MoveTo};
 use crate::images::{jpeg, overlay};
 use crate::spot::Spot;
+
+/// JPEG quality of the board's photo pictures.
+const GRID_QUALITY: u8 = 85;
 
 /// Long side, at most, of [`AppCore::shape_picture`].
 pub const SHAPE_PICTURE_LONG_SIDE: u32 = 96;
@@ -89,7 +91,7 @@ impl AppCore {
     /// Photo `id` for the board (JPEG, long side [`GRID_LONG_SIDE`]) with its group's shape
     /// tinted where the photo's spot puts it; a photo in no group is plain. The plain picture
     /// is kept in memory, the shape is drawn on every call as it may have changed. It reads
-    /// one photo at most, like [`AppCore::grid_image`], and is not a job.
+    /// one photo at most and is not a job.
     pub fn board_image(&self, id: PhotoId) -> Result<Vec<u8>> {
         let (path, drawn) = {
             let s = self.session();

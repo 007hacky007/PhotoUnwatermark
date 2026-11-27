@@ -807,6 +807,22 @@ impl Board {
         Ok(items)
     }
 
+    /// The files of the readable photos that are picked in a group, in list order: the ones a
+    /// cleaning run would write results for (a "?" or a missing drawing does not matter here).
+    pub fn picked_paths(&self, photos: &PhotoList) -> Vec<PathBuf> {
+        photos
+            .infos()
+            .into_iter()
+            .filter(|i| i.problem.is_none() && !self.unpicked.contains(&i.id))
+            .filter(|i| {
+                self.members
+                    .get(&i.id)
+                    .is_some_and(|m| self.groups.iter().any(|g| g.number == m.group))
+            })
+            .filter_map(|i| photos.get(i.id).map(|e| e.path.clone()))
+            .collect()
+    }
+
     /// Takes photo `id` out of the board (it left the list). A frame photo's path stays in its
     /// group's frame.
     pub fn remove_photo(&mut self, id: PhotoId) {

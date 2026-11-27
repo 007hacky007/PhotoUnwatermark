@@ -56,7 +56,7 @@ impl RenderLimit {
     }
 }
 
-/// The limit for all picture requests: a step-3 grid asks for every photo at once.
+/// The limit for all picture requests: the board asks for every photo at once.
 static RENDERS: LazyLock<RenderLimit> = LazyLock::new(|| {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     RenderLimit::new(render_slots(cores))
@@ -67,8 +67,6 @@ static RENDERS: LazyLock<RenderLimit> = LazyLock::new(|| {
 pub enum Route {
     /// Small picture for the photo list.
     Thumb(PhotoId),
-    /// Step-3 grid picture with the watermark area tinted.
-    Grid(PhotoId),
     /// The image the area is drawn on in the editor.
     Edit(PhotoId),
     /// The last preview of a photo.
@@ -96,7 +94,6 @@ pub fn parse_route(path: &str) -> Option<Route> {
     }
     let photo: fn(PhotoId) -> Route = match kind {
         "thumb" => Route::Thumb,
-        "grid" => Route::Grid,
         "edit" => Route::Edit,
         "preview" => Route::Preview,
         "original" => Route::Original,
@@ -144,7 +141,6 @@ fn render(core: &AppCore, route: &Route) -> puw_app::Result<(Vec<u8>, &'static s
     const JPEG: &str = "image/jpeg";
     Ok(match route {
         Route::Thumb(id) => (core.thumb_image(*id)?, JPEG),
-        Route::Grid(id) => (core.grid_image(*id)?, JPEG),
         Route::Edit(id) => (core.edit_image(*id)?, JPEG),
         Route::Preview(id) => (core.preview_image(*id)?, JPEG),
         Route::Original(id) => (core.original_image(*id)?, JPEG),
@@ -156,13 +152,13 @@ fn render(core: &AppCore, route: &Route) -> puw_app::Result<(Vec<u8>, &'static s
 }
 
 /// Whether the picture behind `route` changes while its URL stays the same: a new preview or
-/// result replaces the old one, and a grid tile, a board photo and a shape picture show
+/// result replaces the old one, and a board photo and a shape picture show
 /// drawings, which can change. The interface adds `?v=<n>`, and these are never cached
 /// either, so a reused URL cannot show an old picture.
 fn changes(route: &Route) -> bool {
     matches!(
         route,
-        Route::Preview(_) | Route::Result(_) | Route::Grid(_) | Route::Board(_) | Route::Shape(_)
+        Route::Preview(_) | Route::Result(_) | Route::Board(_) | Route::Shape(_)
     )
 }
 
@@ -238,7 +234,6 @@ mod tests {
         assert_eq!(parse_route("thumb/7?v=3"), Some(Route::Thumb(7)));
         assert_eq!(parse_route("/thumb%2F7"), Some(Route::Thumb(7)));
         assert_eq!(parse_route("/thumb%2F7%3Fv%3D3"), Some(Route::Thumb(7)));
-        assert_eq!(parse_route("grid/0"), Some(Route::Grid(0)));
         assert_eq!(parse_route("edit/12"), Some(Route::Edit(12)));
         assert_eq!(parse_route("preview/3?x"), Some(Route::Preview(3)));
         assert_eq!(parse_route("original/4"), Some(Route::Original(4)));
@@ -321,7 +316,6 @@ mod tests {
         for path in [
             format!("/thumb%2F{id}"),
             format!("/edit%2F{id}%3Fv%3D2"),
-            format!("/grid/{id}"),
             format!("/original/{id}"),
         ] {
             let r = respond(&core, &path);
@@ -346,7 +340,6 @@ mod tests {
             (Route::Preview(1), true),
             (Route::Result(1), true),
             (Route::Thumb(1), false),
-            (Route::Grid(1), true),
             (Route::Edit(1), false),
             (Route::Original(1), false),
             (Route::Saved(uuid), false),

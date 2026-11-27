@@ -12,28 +12,22 @@ import { firstTicket, tag } from './tickets';
 import type {
   AddResult,
   AppStatus,
-  DetectOutcome,
   DeviceFix,
   DeviceStatus,
   DownloadProgress,
   BoardState,
   EditSize,
   FindReport,
-  GroupsState,
   ImageRoute,
-  MatchSummary,
   MoveTo,
   OutputCheck,
   PhotoId,
   PhotoInfo,
-  PhotoState,
   ProgressEvent,
   RemoveReport,
   SavedInfo,
   Settings,
   Spot,
-  StripPlacement,
-  Suggestion,
 } from './types';
 
 function channel<T>(onEvent: (event: T) => void): Channel<T> {
@@ -119,35 +113,9 @@ export const clearPhotos = () => invoke<void>('clear_photos');
 
 export const listPhotos = () => invoke<PhotoInfo[]>('list_photos');
 
-/** Looks for a saved watermark on the photos. */
-export const suggestSaved = () => job((t) => invoke<Suggestion | null>('suggest_saved', { job: t }));
-
-export const detect = (onEvent: (e: ProgressEvent) => void) =>
-  job((t) => invoke<DetectOutcome>('detect', { onEvent: channel(onEvent), job: t }));
-
-/** Starts the next group from saved watermark `id`, reading no photo; resolves with its number. */
-export const useSaved = (id: string) => job((t) => invoke<number>('use_saved', { id, job: t }));
-
-// Step 2: the watermark area
+// Drafts and previews
 
 export const editSize = (id: PhotoId) => invoke<EditSize>('edit_size', { id });
-
-/** The photo's area at edit size: one byte per pixel (0 or 255), row by row. */
-export async function getArea(id: PhotoId): Promise<Uint8Array> {
-  return new Uint8Array(await invoke<ArrayBuffer>('get_area', { id }));
-}
-
-/** The area step 2 starts from, at edit size like `getArea`: the step-2 guess for a photo in no group. */
-export async function getStartArea(id: PhotoId): Promise<Uint8Array> {
-  return new Uint8Array(await invoke<ArrayBuffer>('start_area', { id }));
-}
-
-/** Where the shared drawing on photo `reference` lands on photo `id`. */
-export const placeOn = (reference: PhotoId, id: PhotoId) =>
-  job((t) => invoke<StripPlacement>('place_on', { reference, id, job: t }));
-
-/** The photos step 2 shows for the current group, and the one it opens first. */
-export const groupSample = () => invoke<DetectOutcome>('group_sample');
 
 /** Hands the area the editor shows to the app (edit size; non-zero bytes are the area). */
 export const putDraft = (id: PhotoId, width: number, height: number, area: Uint8Array) =>
@@ -158,46 +126,16 @@ export const putDraft = (id: PhotoId, width: number, height: number, area: Uint8
 /** Forgets the area sent for a photo whose editor was left without saving. */
 export const dropDraft = (id: PhotoId) => invoke<void>('drop_draft', { id });
 
-export const confirmSetArea = (id: PhotoId) => job((t) => invoke<void>('confirm_set_area', { id, job: t }));
-
-/** Makes the area of photo `id` the next group's watermark area; that group becomes the current one. */
-export const confirmNewGroup = (id: PhotoId) => job((t) => invoke<void>('confirm_new_group', { id, job: t }));
-
 export const preview = (id: PhotoId, onEvent: (e: ProgressEvent) => void) =>
   job((t) => invoke<void>('preview', { id, onEvent: channel(onEvent), job: t }));
 
-// Step 3: all photos
-
-export const matchAll = (onEvent: (e: ProgressEvent) => void) =>
-  job((t) => invoke<MatchSummary>('match_all', { onEvent: channel(onEvent), job: t }));
-
-export const photoStates = () => invoke<PhotoState[]>('photo_states');
-
-/** Every group, and where the photos in none stand. */
-export const groupsState = () => invoke<GroupsState>('groups');
-
-/** Removes every group and every photo's result. */
-export const clearGroups = () => job((t) => invoke<void>('clear_groups', { job: t }));
-
-export const openPhoto = (id: PhotoId) => invoke<void>('open_photo', { id });
-
-export const savePhotoArea = (id: PhotoId) => invoke<void>('save_photo_area', { id });
-
-export const setIncluded = (id: PhotoId, included: boolean) =>
-  invoke<void>('set_included', { id, included });
-
-export const removalBlockers = () => invoke<PhotoId[]>('removal_blockers');
-
-// Steps 4 and 5: removal and the results
+// Cleaning and the results
 
 export const checkOutput = () => invoke<OutputCheck>('check_output');
 
 /** A folder for this set's results instead of the usual one; `null` goes back to the usual one. */
 export const setOutputOverride = (path: string | null) =>
   invoke<void>('set_output_override', { path });
-
-export const remove = (onEvent: (e: ProgressEvent) => void) =>
-  job((t) => invoke<RemoveReport>('remove', { onEvent: channel(onEvent), job: t }));
 
 /** Shows the file in the system's file manager (Finder, Explorer), in its folder. */
 export const revealItemInDir = (path: string) => reveal(path);
@@ -288,9 +226,6 @@ export const getSavedShape = (id: string) =>
   job(async (t) => new Uint8Array(await invoke<ArrayBuffer>('saved_shape', { id, job: t })));
 
 // Saved watermarks
-
-/** Saves group `group`'s watermark under `name` and returns its id. */
-export const saveWatermark = (group: number, name: string) => invoke<string>('save_watermark', { group, name });
 
 export const defaultWatermarkName = () => invoke<string>('default_watermark_name');
 

@@ -9,8 +9,6 @@
   import AddPhotos from './screens/AddPhotos.svelte';
   import Board from './screens/Board.svelte';
   import Choose from './screens/Choose.svelte';
-  import CheckAll from './screens/CheckAll.svelte';
-  import CheckWatermark from './screens/CheckWatermark.svelte';
   import Done from './screens/Done.svelte';
   import FindingWatermarks from './screens/FindingWatermarks.svelte';
   import Remove from './screens/Remove.svelte';
@@ -64,12 +62,6 @@
     {/if}
     {#if wizard.screen === 'choose'}
       <Choose {wizard} />
-    {/if}
-    {#if wizard.screen === 'check'}
-      <CheckWatermark {wizard} />
-    {/if}
-    {#if wizard.screen === 'checkAll'}
-      <CheckAll {wizard} />
     {/if}
     {#if wizard.screen === 'remove'}
       <Remove {wizard} />

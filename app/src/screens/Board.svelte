@@ -349,7 +349,7 @@
   let hint = $state(false);
   /** edit: painting; previewing and looking: a job runs; preview: before and after. */
   let phase: 'edit' | 'previewing' | 'preview' | 'looking' | 'reading' = $state('edit');
-  let sentence: string = $state(copy.checkWatermark.trying);
+  let sentence: string = $state(copy.board.trying);
   let fraction: number | null = $state(null);
   let version = $state(0);
   let chip = $state(0);
@@ -402,7 +402,7 @@
       loaded = true;
     } catch {
       if (mine !== seq) return;
-      error = copy.checkWatermark.areaFailed;
+      error = copy.board.areaFailed;
       failed = t;
     }
   }
@@ -706,7 +706,7 @@
     }
     const mine = ++jobNumber;
     error = null;
-    sentence = copy.checkWatermark.trying;
+    sentence = copy.board.trying;
     fraction = null;
     phase = 'previewing';
     setBusy(true);
@@ -716,7 +716,7 @@
         sentence = copy.loading.remover;
         fraction = e.fraction;
       } else if (e.phase === 'preview') {
-        sentence = copy.checkWatermark.trying;
+        sentence = copy.board.trying;
         fraction = e.fraction;
       } else if (e.phase === 'fellBackToProcessor') {
         chip++;
@@ -732,7 +732,7 @@
       if (mine !== jobNumber) return;
       setBusy(false);
       phase = 'edit';
-      messageFor(null, e, copy.checkWatermark.previewFailed);
+      messageFor(null, e, copy.board.previewFailed);
       return;
     }
     if (mine !== jobNumber) return;
@@ -763,7 +763,7 @@
     setBusy(true);
     try {
       running = lookForMore(g.number, (e) => {
-        if (mine !== jobNumber || e.phase !== 'looking') return;
+        if (mine !== jobNumber || e.phase !== 'matching') return;
         sentence = copy.board.looking(e.done, e.total);
         fraction = e.total > 0 ? e.done / e.total : null;
       });
@@ -844,15 +844,15 @@
       <div class="result">
         <div class="chip"><DeviceChip refresh={chip} /></div>
         <BeforeAfter before={imageUrl('edit', photoKey)} after={imageUrl('preview', photoKey, version)} />
-        <button type="button" onmousedown={keepFocus} onclick={() => (phase = 'edit')}>{copy.checkWatermark.backToEditing}</button>
+        <button type="button" onmousedown={keepFocus} onclick={() => (phase = 'edit')}>{copy.board.backToEditing}</button>
       </div>
     {/if}
     {#if failed !== null}
       {@const again = failed}
-      <button type="button" onclick={() => void display(again, false)}>{copy.checkWatermark.tryAgain}</button>
+      <button type="button" onclick={() => void display(again, false)}>{copy.board.tryAgain}</button>
     {/if}
     {#if hint}
-      <p class="error" role="alert">{copy.checkWatermark.emptyArea}</p>
+      <p class="error" role="alert">{copy.board.emptyArea}</p>
     {/if}
     {#if lookNote !== null && editing}
       <p class="note" role="status">{lookNote}</p>

@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use image::{GrayImage, Luma};
-use puw_app::{AppCore, BoardState, DataDirs, PhotoState, ProgressEvent, Settings};
+use puw_app::{AppCore, BoardState, DataDirs, ProgressEvent, Settings};
 use puw_core::{Guess, LoadedPhoto, Mask, SetLayers};
 
 /// Folder with the model files, from `PUW_MODELS_DIR`. Tests that need models return early
@@ -194,13 +194,6 @@ pub fn iou(truth: &GrayImage, area: &[u8]) -> f64 {
     }
 }
 
-pub fn state(core: &AppCore, id: u32) -> PhotoState {
-    core.photo_states()
-        .into_iter()
-        .find(|s| s.id == id)
-        .expect("photo in the states")
-}
-
 // ---- Synthetic sets ----
 
 pub fn synth(set: &str) -> PathBuf {
@@ -229,22 +222,6 @@ pub fn synth_truth(set: &str, name: &str) -> GrayImage {
 pub fn put_truth(core: &AppCore, id: u32, truth: &GrayImage) {
     core.put_draft(id, truth.width(), truth.height(), truth.as_raw().clone())
         .unwrap();
-}
-
-/// Confirms the ground truth of `name` (photo `id`) as the current group's area (group 1 when
-/// there is none).
-pub fn confirm_truth(core: &AppCore, set: &str, name: &str, id: u32) {
-    put_truth(core, id, &synth_truth(set, name));
-    core.confirm_set_area(id).unwrap();
-}
-
-/// Unticks every ticked unsure photo nobody opened.
-pub fn settle(core: &AppCore) {
-    for st in core.photo_states() {
-        if st.status == puw_app::AreaStatus::Unsure && st.included && !st.reviewed {
-            core.set_included(st.id, false).unwrap();
-        }
-    }
 }
 
 /// A second watermark: a ring (outer radius 40, inner radius 27) with a 5 px bar through the
@@ -430,4 +407,34 @@ pub fn add_clean(core: &AppCore, set: &str, names: &[&str]) -> Vec<u32> {
     let added = core.add_paths(&paths).unwrap();
     assert_eq!(added.added.len(), names.len(), "{:?}", added.skipped);
     added.added.iter().map(|p| p.id).collect()
+}
+
+/// Photo `p` sits at the set position: its spot (frame edit image to its edit image) is the
+/// identity, the translation within 1 % of `long_side` (the edit image's long side), the rest
+/// within 0.01.
+pub fn at_set_position(p: &puw_app::BoardPhoto, long_side: u32) -> bool {
+    let (s, t) = (&p.spot, 0.01 * long_side as f32);
+    (s.a - 1.0).abs() <= 0.01
+        && (s.e - 1.0).abs() <= 0.01
+        && s.b.abs() <= 0.01
+        && s.d.abs() <= 0.01
+        && s.c.abs() <= t
+        && s.f.abs() <= t
+}
+
+/// The guard of the finding on a set that shares one watermark position: every photo of `ids`
+/// is in the same group, is Found or a yellow check (no "?"), and sits at the set position.
+/// A photo that is Found anywhere else would fail the last check, so none is Found astray.
+pub fn assert_one_group_at_set_position(b: &BoardState, ids: &[u32], long_side: u32) {
+    let group =
+        group_of(b, ids[0]).unwrap_or_else(|| panic!("photo {} is in no group: {b:?}", ids[0]));
+    for &id in ids {
+        assert_eq!(group_of(b, id), Some(group), "photo {id}: {b:?}");
+        let p = board_photo(b, id).unwrap();
+        assert!(!p.unsure, "photo {id} has a \"?\": {p:?}");
+        assert!(
+            at_set_position(&p, long_side),
+            "photo {id} is not at the set position: {p:?}"
+        );
+    }
 }

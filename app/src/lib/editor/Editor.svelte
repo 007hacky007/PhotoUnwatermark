@@ -519,7 +519,7 @@
     {/if}
     <Loupe bind:this={loupe} />
     {#if photoFailed}
-      <p class="error" role="alert">{copy.checkWatermark.photoFailed}</p>
+      <p class="error" role="alert">{copy.editor.photoFailed}</p>
     {/if}
   </div>
 </div>

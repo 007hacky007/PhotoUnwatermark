@@ -2,13 +2,10 @@
 // photo's spot (drawing pixels to photo pixels), and a stroke on a photo is carried back into
 // it through the same spot.
 
-import type { Spot, StripPlacement } from '../types';
+import type { Spot } from '../types';
 import { apply, invert } from './affine';
 import { History } from './history';
 import type { Area, Rect } from './paint';
-
-/** The placement of the reference photo on itself. */
-export const IDENTITY: StripPlacement = { status: 'found', scaleX: 1, scaleY: 1, dx: 0, dy: 0 };
 
 /** Undo and redo of a drawing kept outside the editor. */
 export interface OuterHistory {
@@ -16,19 +13,6 @@ export interface OuterHistory {
   canRedo(): boolean;
   undo(): void;
   redo(): void;
-}
-
-/** The spot a step 2 placement stands for, or null when it maps the drawing nowhere (not found, or broken). */
-export function fromPlacement(p: StripPlacement): Spot | null {
-  const ok =
-    p.status !== 'notFound' &&
-    p.scaleX > 0 &&
-    p.scaleY > 0 &&
-    Number.isFinite(p.scaleX) &&
-    Number.isFinite(p.scaleY) &&
-    Number.isFinite(p.dx) &&
-    Number.isFinite(p.dy);
-  return ok ? { a: p.scaleX, b: 0, c: p.dx, d: 0, e: p.scaleY, f: p.dy } : null;
 }
 
 /** The bounding box of the four corners of the box (l, t, r, b) mapped through `m`, clipped to w x h and grown by `grow`. */

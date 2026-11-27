@@ -20,9 +20,8 @@ pub mod spot;
 
 pub use crate::board::{BoardGroup, BoardPhoto, BoardState, FrameSize, MoveTo};
 pub use crate::core::{
-    AppCore, AreaStatus, DetectOutcome, Done, Failed, FindReport, GroupInfo, GroupsState, GuessFn,
-    LeftOut, MatchSummary, OutputCheck, PREVIEW_LONG_SIDE, PhotoState, Placed, ROUND_CAP,
-    RemoveReport, SavedInfo, StripPlacement, Suggestion, default_watermark_name,
+    AppCore, Done, Failed, FindReport, GuessFn, OutputCheck, PREVIEW_LONG_SIDE, ROUND_CAP,
+    RemoveReport, SavedInfo, default_watermark_name,
 };
 pub use device::{DeviceFix, DeviceState, DeviceStatus, Platform, device_status};
 pub use estimate::{Eta, load_fraction};

@@ -10,9 +10,8 @@ use std::time::{Duration, Instant};
 use puw_app::download::{self, DownloadProgress};
 use puw_app::photos::{AddResult, PhotoId, PhotoInfo};
 use puw_app::{
-    AppCore, AppError, BoardState, DataDirs, DetectOutcome, DeviceFix, DeviceStatus, FindReport,
-    GroupsState, MatchSummary, MoveTo, OutputCheck, PhotoState, ProgressEvent, RemoveReport,
-    SavedInfo, Settings, Spot, StripPlacement, Suggestion, UserError, with_ticket,
+    AppCore, AppError, BoardState, DataDirs, DeviceFix, DeviceStatus, FindReport, MoveTo,
+    OutputCheck, ProgressEvent, RemoveReport, SavedInfo, Settings, Spot, UserError, with_ticket,
 };
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeBody, Request, Response};
@@ -282,29 +281,6 @@ pub async fn list_photos(shell: State<'_, Shell>) -> Res<Vec<PhotoInfo>> {
     Ok(shell.core.photos())
 }
 
-#[tauri::command]
-pub async fn suggest_saved(shell: State<'_, Shell>, job: Option<u64>) -> Res<Option<Suggestion>> {
-    let core = shell.core.clone();
-    self::job(job, move || core.suggest_saved()).await
-}
-
-#[tauri::command]
-pub async fn detect(
-    shell: State<'_, Shell>,
-    on_event: Channel<ProgressEvent>,
-    job: Option<u64>,
-) -> Res<DetectOutcome> {
-    let core = shell.core.clone();
-    self::job(job, move || core.detect(&sender(&on_event))).await
-}
-
-/// Starts the next group from saved watermark `id`; returns its number.
-#[tauri::command]
-pub async fn use_saved(shell: State<'_, Shell>, id: String, job: Option<u64>) -> Res<u32> {
-    let core = shell.core.clone();
-    self::job(job, move || core.use_saved(&id)).await
-}
-
 /// Size of the image the area is drawn on.
 #[derive(Debug, Serialize)]
 pub struct EditSize {
@@ -316,35 +292,6 @@ pub struct EditSize {
 pub async fn edit_size(shell: State<'_, Shell>, id: PhotoId) -> Res<EditSize> {
     let (width, height) = shell.core.edit_size(id)?;
     Ok(EditSize { width, height })
-}
-
-/// The photo's area at edit size, one byte per pixel, as raw bytes (an `ArrayBuffer`).
-#[tauri::command]
-pub async fn get_area(shell: State<'_, Shell>, id: PhotoId) -> Res<Response> {
-    let core = shell.core.clone();
-    blocking(move || core.area(id)).await.map(Response::new)
-}
-
-/// The area step 2 starts from, at edit size like `get_area`: the step-2 guess for a photo in
-/// no group, else its area.
-#[tauri::command]
-pub async fn start_area(shell: State<'_, Shell>, id: PhotoId) -> Res<Response> {
-    let core = shell.core.clone();
-    blocking(move || core.start_area(id))
-        .await
-        .map(Response::new)
-}
-
-/// Where the shared drawing on photo `reference` lands on photo `id`.
-#[tauri::command]
-pub async fn place_on(
-    shell: State<'_, Shell>,
-    reference: PhotoId,
-    id: PhotoId,
-    job: Option<u64>,
-) -> Res<StripPlacement> {
-    let core = shell.core.clone();
-    self::job(job, move || core.place_on(reference, id)).await
 }
 
 /// What a `put_draft` request carries in its headers.
@@ -421,74 +368,6 @@ pub async fn drop_draft(shell: State<'_, Shell>, id: PhotoId) -> Res<()> {
 }
 
 #[tauri::command]
-pub async fn confirm_set_area(shell: State<'_, Shell>, id: PhotoId, job: Option<u64>) -> Res<()> {
-    let core = shell.core.clone();
-    self::job(job, move || core.confirm_set_area(id)).await
-}
-
-/// Makes the draft of photo `id` the area of the next group, which becomes the current one.
-#[tauri::command]
-pub async fn confirm_new_group(shell: State<'_, Shell>, id: PhotoId, job: Option<u64>) -> Res<()> {
-    let core = shell.core.clone();
-    self::job(job, move || core.confirm_new_group(id)).await
-}
-
-/// Removes every group and every photo's result.
-#[tauri::command]
-pub async fn clear_groups(shell: State<'_, Shell>, job: Option<u64>) -> Res<()> {
-    let core = shell.core.clone();
-    self::job(job, move || core.clear_groups()).await
-}
-
-/// Every group, and where the photos in none stand.
-#[tauri::command]
-pub async fn groups(shell: State<'_, Shell>) -> Res<GroupsState> {
-    Ok(shell.core.groups())
-}
-
-/// The photos step 2 shows for the current group, and the one it opens first.
-#[tauri::command]
-pub async fn group_sample(shell: State<'_, Shell>) -> Res<DetectOutcome> {
-    Ok(shell.core.group_sample()?)
-}
-
-#[tauri::command]
-pub async fn match_all(
-    shell: State<'_, Shell>,
-    on_event: Channel<ProgressEvent>,
-    job: Option<u64>,
-) -> Res<MatchSummary> {
-    let core = shell.core.clone();
-    self::job(job, move || core.match_all(&sender(&on_event))).await
-}
-
-#[tauri::command]
-pub async fn photo_states(shell: State<'_, Shell>) -> Res<Vec<PhotoState>> {
-    Ok(shell.core.photo_states())
-}
-
-#[tauri::command]
-pub async fn open_photo(shell: State<'_, Shell>, id: PhotoId) -> Res<()> {
-    Ok(shell.core.open_photo(id)?)
-}
-
-#[tauri::command]
-pub async fn save_photo_area(shell: State<'_, Shell>, id: PhotoId) -> Res<()> {
-    let core = shell.core.clone();
-    blocking(move || core.save_photo_area(id)).await
-}
-
-#[tauri::command]
-pub async fn set_included(shell: State<'_, Shell>, id: PhotoId, included: bool) -> Res<()> {
-    Ok(shell.core.set_included(id, included)?)
-}
-
-#[tauri::command]
-pub async fn removal_blockers(shell: State<'_, Shell>) -> Res<Vec<PhotoId>> {
-    Ok(shell.core.removal_blockers())
-}
-
-#[tauri::command]
 pub async fn preview(
     shell: State<'_, Shell>,
     id: PhotoId,
@@ -509,17 +388,6 @@ pub async fn check_output(shell: State<'_, Shell>) -> Res<OutputCheck> {
 pub async fn set_output_override(shell: State<'_, Shell>, path: Option<PathBuf>) -> Res<()> {
     shell.core.set_output_override(path);
     Ok(())
-}
-
-#[tauri::command]
-pub async fn remove(
-    shell: State<'_, Shell>,
-    on_event: Channel<ProgressEvent>,
-    job: Option<u64>,
-) -> Res<RemoveReport> {
-    let core = shell.core.clone();
-    let _run = RemovalRun::start(&shell.removing);
-    self::job(job, move || core.remove(&sender(&on_event))).await
 }
 
 // The groups board. Finding, looking for more, cleaning, saving and clearing are jobs; the
@@ -676,13 +544,6 @@ pub async fn reset_spot(shell: State<'_, Shell>, group: u32, id: PhotoId) -> Res
 pub async fn set_picked(shell: State<'_, Shell>, ids: Vec<PhotoId>, picked: bool) -> Res<()> {
     let core = shell.core.clone();
     blocking(move || core.set_picked(&ids, picked)).await
-}
-
-/// Saves group `group`'s watermark and returns its id.
-#[tauri::command]
-pub async fn save_watermark(shell: State<'_, Shell>, group: u32, name: String) -> Res<String> {
-    let core = shell.core.clone();
-    blocking(move || core.save_watermark(group, &name)).await
 }
 
 /// Today's date from the local time when it is known, else from UTC moved by the offset read

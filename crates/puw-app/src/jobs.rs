@@ -42,10 +42,6 @@ pub enum ProgressEvent {
     Reading {
         fraction: f32,
     },
-    Looking {
-        done: u32,
-        total: u32,
-    },
     Matching {
         done: u32,
         total: u32,

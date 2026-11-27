@@ -81,35 +81,6 @@ fn watermark_picture(rgb: RgbImage, area: Mask, template: &WatermarkTemplate) ->
 }
 
 impl AppCore {
-    /// Saves group `group`'s confirmed watermark under `name` (trimmed; an empty name is
-    /// refused) and returns its id. Its picture is the confirmed photo around the watermark (the parts
-    /// matching looks for, see [`main_bbox`], plus 10 % on each side) with the area tinted, at most 256 px long, as PNG. Fails with
-    /// [`AppError::NothingToRemove`] for an unknown group, or one with no
-    /// confirmed area (a saved watermark used as it is: it is already saved).
-    ///
-    /// It reads the confirmed photo and the library but stays a plain call that holds the job
-    /// slot only briefly, as it always was; it is not a job of its own.
-    pub fn save_watermark(&self, group: u32, name: &str) -> Result<String> {
-        let _job = self.jobs.start()?;
-        let (template, confirmed) = {
-            let s = self.session();
-            let g = s.groups.iter().find(|g| g.number == group);
-            (
-                g.map(|g| g.template.clone()),
-                g.and_then(|g| g.confirmed.clone()),
-            )
-        };
-        let (Some(template), Some(confirmed)) = (template, confirmed) else {
-            return Err(AppError::NothingToRemove);
-        };
-        let rgb = load(&confirmed.path)?.rgb;
-        let area = confirmed.area.resized(rgb.width(), rgb.height());
-        let png = watermark_picture(rgb, area, &template)?;
-        let saved = SavedWatermark::new(name, (*template).clone(), png);
-        Library::open(&self.dirs.watermarks)?.save(&saved)?;
-        Ok(saved.id)
-    }
-
     /// Saves board group `group`'s drawing under `name` (trimmed; an empty name is refused)
     /// and returns the new id: the template learned from it (made now when the group has
     /// none yet) with a picture of the frame photo around the watermark, tinted. An edited

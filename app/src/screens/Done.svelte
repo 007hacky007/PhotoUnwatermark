@@ -18,7 +18,7 @@
   let { wizard }: { wizard: Wizard } = $props();
 
   const c = copy.done;
-  const EMPTY: RemoveReport = { done: [], failed: [], leftOut: [], cancelled: false };
+  const EMPTY: RemoveReport = { done: [], failed: [], cancelled: false };
   // svelte-ignore state_referenced_locally
   const report = wizard.report ?? EMPTY;
   const version = ++visits;

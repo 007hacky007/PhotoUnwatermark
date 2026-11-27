@@ -25,25 +25,14 @@ import {
   cancelJob,
   clean,
   clearBoard,
-  clearGroups,
-  confirmNewGroup,
-  detect,
   findGroups,
   getSavedShape,
   getShape,
-  getStartArea,
-  groupSample,
-  groupsState,
   lookForMore,
-  matchAll,
   onCloseRequested,
-  placeOn,
   putShape,
   saveGroup,
-  saveWatermark,
   setSpot,
-  suggestSaved,
-  useSaved,
 } from '../lib/api';
 import { firstTicket, ticketOf } from '../lib/tickets';
 
@@ -64,33 +53,18 @@ describe('api', () => {
 
   it('eachCallHasItsOwnTicketAndAStopNamesIt', async () => {
     invoke.mockClear();
-    const suggest = suggestSaved();
-    const find = detect(() => {});
-    await Promise.all([suggest, find]);
+    const look = lookForMore(1, () => {});
+    const find = findGroups(() => {});
+    await Promise.all([look, find]);
     const ticketOfCall = (i: number) => (invoke.mock.calls[i][1] as { job: number }).job;
-    expect(ticketOf(suggest)).toBe(ticketOfCall(0));
+    expect(ticketOf(look)).toBe(ticketOfCall(0));
     expect(ticketOf(find)).toBe(ticketOfCall(1));
-    expect(ticketOf(find)).toBeGreaterThan(ticketOf(suggest)!);
+    expect(ticketOf(find)).toBeGreaterThan(ticketOf(look)!);
     // A stop names the ticket it is given, whatever started since.
-    const later = matchAll(() => {});
-    await cancelJob(ticketOf(suggest));
-    expect(invoke.mock.calls.at(-1)).toEqual(['cancel_job', { job: ticketOf(suggest) }]);
+    const later = clean(() => {});
+    await cancelJob(ticketOf(look));
+    expect(invoke.mock.calls.at(-1)).toEqual(['cancel_job', { job: ticketOf(look) }]);
     await later;
-  });
-
-  it('groupCallsHaveTheirOwnTickets', async () => {
-    invoke.mockClear();
-    const calls = [placeOn(1, 2), confirmNewGroup(3), clearGroups(), useSaved('s1')];
-    await Promise.all(calls);
-    const tickets = calls.map((c) => ticketOf(c));
-    expect(new Set(tickets).size).toBe(4);
-    for (const t of tickets) expect(typeof t).toBe('number');
-    expect(invoke.mock.calls).toEqual([
-      ['place_on', { reference: 1, id: 2, job: tickets[0] }],
-      ['confirm_new_group', { id: 3, job: tickets[1] }],
-      ['clear_groups', { job: tickets[2] }],
-      ['use_saved', { id: 's1', job: tickets[3] }],
-    ]);
   });
 
   it('boardJobsHaveTheirOwnTickets', async () => {
@@ -144,20 +118,6 @@ describe('api', () => {
     ]);
   });
 
-  it('groupReadsArePlainCalls', async () => {
-    invoke.mockClear();
-    const groups = groupsState();
-    const sample = groupSample();
-    const save = saveWatermark(2, 'Studio');
-    await Promise.all([groups, sample, save]);
-    expect(ticketOf(groups)).toBeUndefined();
-    expect(ticketOf(sample)).toBeUndefined();
-    expect(invoke.mock.calls).toEqual([['groups'], ['group_sample'], ['save_watermark', { group: 2, name: 'Studio' }]]);
-    invoke.mockResolvedValueOnce(new Uint8Array([0, 255]).buffer as never);
-    expect(await getStartArea(4)).toEqual(new Uint8Array([0, 255]));
-    expect(invoke.mock.calls.at(-1)).toEqual(['start_area', { id: 4 }]);
-  });
-
   it('ticketsOfANewPageNeverRepeatOldOnes', () => {
     // A page loaded a second later starts above every ticket the first one could have used
     // within 1000 jobs per second of its life.
@@ -166,7 +126,7 @@ describe('api', () => {
     expect(Number.isSafeInteger(firstTicket(Date.UTC(2200, 0, 1)) + 1_000_000)).toBe(true);
     // This page's tickets start from its load time.
     invoke.mockClear();
-    const call = suggestSaved();
+    const call = clearBoard();
     expect(ticketOf(call)).toBeGreaterThan(firstTicket(Date.now() - 60_000));
   });
 

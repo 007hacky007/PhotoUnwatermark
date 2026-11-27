@@ -1,5 +1,4 @@
-//! Preview on one photo, the removal run (step 4), the before/after images and saved
-//! watermarks.
+//! Preview on one photo, the cleaning run, the before/after images and saved watermarks.
 //!
 //! Removal writes next to the photos, so every test works on copies in a temp folder, never on
 //! `target/synth`. Tests that need models read them from `PUW_MODELS_DIR` and return early (or
@@ -16,8 +15,8 @@ use common::{Recorder, fixture, model_fixture, rect_area};
 use image::{GrayImage, Rgb, RgbImage};
 use puw_app::images::{edit_size, jpeg};
 use puw_app::{
-    AppCore, AppError, AreaStatus, Detail, Events, LoadPurpose, MoveTo, PREVIEW_LONG_SIDE,
-    ProgressEvent, RemoveReport, Settings, Spot, default_watermark_name, user_message,
+    AppCore, AppError, Detail, LoadPurpose, MoveTo, PREVIEW_LONG_SIDE, ProgressEvent, Settings,
+    Spot, default_watermark_name, user_message,
 };
 use puw_core::{ModelKind, load};
 use time::{Date, Month};
@@ -67,89 +66,41 @@ fn truth(name: &str) -> GrayImage {
         .to_luma8()
 }
 
-/// Which way a test cleans the photos: the old way (areas of each photo, `remove`) or the
-/// board's (a group's shape and spots, `clean`). Task 14 deletes the old side.
-#[derive(Clone, Copy, Debug)]
-enum Via {
-    Remove,
-    Clean,
+/// The photos `ids` (copies of the `fixed` set) grouped by finding (each photo's truth as its
+/// first guess) with every "?" looked at.
+fn ready_fixed(core: &AppCore, ids: &[u32]) {
+    let calls = common::Calls::default();
+    core.find_groups_with(&common::noop, &common::truth_guess(&calls))
+        .unwrap();
+    look_at_all(core);
+    let b = core.board();
+    assert_eq!(common::group_sets(&b).len(), 1, "{b:?}");
+    assert_eq!(b.groups[0].photos.len(), ids.len(), "{b:?}");
+    assert!(b.unsure == 0 && b.no_drawing.is_empty(), "{b:?}");
 }
 
-impl Via {
-    fn run(self, core: &AppCore, ev: Events) -> puw_app::Result<RemoveReport> {
-        match self {
-            Via::Remove => core.remove(ev),
-            Via::Clean => core.clean(ev),
-        }
-    }
+/// Photos `ids` (all of one size) with the rectangle `rect` (edit size) as their watermark.
+/// The first of `ids` is the frame photo.
+fn ready_small(core: &AppCore, ids: &[u32], rect: (u32, u32, u32, u32)) {
+    let n = core.move_photos(ids, MoveTo::NewGroup).unwrap().unwrap();
+    let (w, h) = core.edit_size(ids[0]).unwrap();
+    let (x0, y0, x1, y1) = rect;
+    core.put_shape(n, w, h, rect_area(w, h, x0, y0, x1, y1))
+        .unwrap();
+    look_at_all(core);
+}
 
-    /// The photos `ids` (copies of the `fixed` set) with their watermark known: ticked and found
-    /// by `confirm_and_match` on `ids[0]`, or grouped by finding (each photo's truth as its
-    /// first guess) with every "?" looked at.
-    fn ready_fixed(self, core: &AppCore, ids: &[u32]) {
-        match self {
-            Via::Remove => confirm_and_match(core, ids[0]),
-            Via::Clean => {
-                let calls = common::Calls::default();
-                core.find_groups_with(&common::noop, &common::truth_guess(&calls))
-                    .unwrap();
-                look_at_all(core);
-                let b = core.board();
-                assert_eq!(common::group_sets(&b).len(), 1, "{b:?}");
-                assert_eq!(b.groups[0].photos.len(), ids.len(), "{b:?}");
-                assert!(b.unsure == 0 && b.no_drawing.is_empty(), "{b:?}");
-            }
-        }
-    }
-
-    /// Photos `ids` (all of one size) with the rectangle `rect` (edit size) as their watermark.
-    /// The first of `ids` is the frame photo.
-    fn ready_small(self, core: &AppCore, ids: &[u32], rect: (u32, u32, u32, u32)) {
-        match self {
-            Via::Remove => {
-                for &id in ids {
-                    paint(core, id, rect);
-                }
-            }
-            Via::Clean => {
-                let n = core.move_photos(ids, MoveTo::NewGroup).unwrap().unwrap();
-                let (w, h) = core.edit_size(ids[0]).unwrap();
-                let (x0, y0, x1, y1) = rect;
-                core.put_shape(n, w, h, rect_area(w, h, x0, y0, x1, y1))
-                    .unwrap();
-                look_at_all(core);
-            }
-        }
-    }
-
-    /// The watermark area of the `i`th copy of the `fixed` set, at the photo's size.
-    fn area_of(self, core: &AppCore, id: u32, i: usize) -> GrayImage {
-        match self {
-            Via::Remove => {
-                let (w, h) = core.edit_size(id).unwrap();
-                GrayImage::from_raw(w, h, core.area(id).unwrap()).unwrap()
-            }
-            Via::Clean => truth(&format!("{i:02}.png")),
-        }
-    }
-
-    /// Changes what is cleaned on photo `id` alone, so only that photo runs again.
-    fn change_one(self, core: &AppCore, id: u32) {
-        match self {
-            Via::Remove => paint(core, id, (10, 10, 60, 40)),
-            Via::Clean => {
-                let b = core.board();
-                let g = b
-                    .groups
-                    .iter()
-                    .find(|g| g.photos.iter().any(|p| p.id == id));
-                let g = g.expect("photo in a group");
-                let spot = g.photos.iter().find(|p| p.id == id).unwrap().spot;
-                core.set_spot(g.number, id, spot.then(&Spot::shift(40.0, 30.0)))
-                    .unwrap();
-            }
-        }
-    }
+/// Changes what is cleaned on photo `id` alone, so only that photo runs again.
+fn change_one(core: &AppCore, id: u32) {
+    let b = core.board();
+    let g = b
+        .groups
+        .iter()
+        .find(|g| g.photos.iter().any(|p| p.id == id));
+    let g = g.expect("photo in a group");
+    let spot = g.photos.iter().find(|p| p.id == id).unwrap().spot;
+    core.set_spot(g.number, id, spot.then(&Spot::shift(40.0, 30.0)))
+        .unwrap();
 }
 
 /// The person looked at every photo with a "?".
@@ -158,32 +109,6 @@ fn look_at_all(core: &AppCore) {
         for p in g.photos.iter().filter(|p| p.unsure || p.likely) {
             core.show_photo(p.id).unwrap();
         }
-    }
-}
-
-/// Confirms the fixed set's ground truth on photo `id` and finds it on the others.
-fn confirm_and_match(core: &AppCore, id: u32) {
-    let gt = truth("00.png");
-    core.put_draft(id, gt.width(), gt.height(), gt.into_raw())
-        .unwrap();
-    core.confirm_set_area(id).unwrap();
-    let sum = core.match_all(&|_| {}).unwrap();
-    assert_eq!(sum.found, sum.total, "{sum:?}");
-    assert!(core.removal_blockers().is_empty());
-}
-
-/// Gives photo `id` the rectangle `x0..x1` x `y0..y1` (edit size) as its area: as an area of
-/// its own, or, while there is no group yet, as group 1's watermark (an area of its own needs
-/// a group to belong to).
-fn paint(core: &AppCore, id: u32, rect: (u32, u32, u32, u32)) {
-    let (w, h) = core.edit_size(id).unwrap();
-    let (x0, y0, x1, y1) = rect;
-    core.put_draft(id, w, h, rect_area(w, h, x0, y0, x1, y1))
-        .unwrap();
-    if core.groups().current.is_none() {
-        core.confirm_set_area(id).unwrap();
-    } else {
-        core.save_photo_area(id).unwrap();
     }
 }
 
@@ -267,35 +192,24 @@ fn default_name_format() {
 }
 
 #[test]
-fn removes_into_output_folder() {
-    removes_into_output_folder_via(Via::Remove);
-}
-
-#[test]
 fn cleans_into_output_folder() {
-    removes_into_output_folder_via(Via::Clean);
-}
-
-fn removes_into_output_folder_via(via: Via) {
     let Some(f) = model_fixture() else { return };
     let tmp = tempfile::tempdir().unwrap();
     let paths = copy_fixed(tmp.path(), 2);
     let before = bytes_of(&paths);
     let ids = add(&f.core, &paths);
-    via.ready_fixed(&f.core, &ids);
+    ready_fixed(&f.core, &ids);
 
-    if matches!(via, Via::Remove) {
-        assert_eq!(
-            f.core.check_output().unwrap(),
-            puw_app::OutputCheck {
-                ok: true,
-                unwritable: vec![]
-            }
-        );
-    }
+    assert_eq!(
+        f.core.check_output().unwrap(),
+        puw_app::OutputCheck {
+            ok: true,
+            unwritable: vec![]
+        }
+    );
     let rec = Recorder::default();
     let start = Instant::now();
-    let report = via.run(&f.core, &|e| rec.push(e)).unwrap();
+    let report = f.core.clean(&|e| rec.push(e)).unwrap();
     eprintln!("removing 2 photos took {:.2?}", start.elapsed());
     assert!(!report.cancelled);
     assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -322,7 +236,7 @@ fn removes_into_output_folder_via(via: Via) {
 
     // The watermark area changed; pixels away from it did not (PNG keeps them exactly).
     for (i, p) in paths.iter().enumerate() {
-        let gt = via.area_of(&f.core, ids[i], i);
+        let gt = truth(&format!("{i:02}.png"));
         let orig = load(p).unwrap().rgb;
         let res = load(&out.join(p.file_name().unwrap())).unwrap().rgb;
         assert_eq!(res.dimensions(), orig.dimensions());
@@ -373,15 +287,15 @@ fn removes_into_output_folder_via(via: Via) {
     assert!(f.core.result_image(999).is_err());
 
     // A second run with nothing changed does nothing again: the results are listed as they are.
-    let again = via.run(&f.core, &|_| {}).unwrap();
+    let again = f.core.clean(&|_| {}).unwrap();
     assert_eq!(again.done, report.done);
     assert_eq!(names_in(&out), ["00.png", "01.png"]);
 
     // With a changed area the photo is done again, and never replaces the first result.
-    via.change_one(&f.core, ids[0]);
+    change_one(&f.core, ids[0]);
     let first = fs::read(out.join("00.png")).unwrap();
     let start = Instant::now();
-    let again = via.run(&f.core, &|_| {}).unwrap();
+    let again = f.core.clean(&|_| {}).unwrap();
     eprintln!(
         "second run (remover loaded): {:.2?} for 1 photo",
         start.elapsed()
@@ -398,7 +312,7 @@ fn removes_into_output_folder_via(via: Via) {
             ..f.core.settings()
         })
         .unwrap();
-    let again = via.run(&f.core, &|_| {}).unwrap();
+    let again = f.core.clean(&|_| {}).unwrap();
     assert_eq!(again.done.len(), 2);
     assert_eq!(
         names_in(&out),
@@ -406,12 +320,12 @@ fn removes_into_output_folder_via(via: Via) {
     );
     let elsewhere = tmp.path().join("elsewhere");
     f.core.set_output_override(Some(elsewhere.clone()));
-    let again = via.run(&f.core, &|_| {}).unwrap();
+    let again = f.core.clean(&|_| {}).unwrap();
     assert_eq!(again.done.len(), 2);
     assert_eq!(names_in(&elsewhere), ["00.png", "01.png"]);
     assert_eq!(names_in(&out).len(), 5);
     // Nothing changed since: nothing is done again.
-    via.run(&f.core, &|_| {}).unwrap();
+    f.core.clean(&|_| {}).unwrap();
     assert_eq!(names_in(&elsewhere).len(), 2);
 }
 
@@ -475,8 +389,8 @@ fn area_lands_on_rotated_photo() {
 
     let ids = add(&f.core, std::slice::from_ref(&p));
     assert_eq!(f.core.edit_size(ids[0]).unwrap(), (768, 1024));
-    paint(&f.core, ids[0], (30, 30, 210, 130));
-    let report = f.core.remove(&|_| {}).unwrap();
+    ready_small(&f.core, &ids, (30, 30, 210, 130));
+    let report = f.core.clean(&|_| {}).unwrap();
     assert_eq!(report.done.len(), 1, "{report:?}");
     assert_eq!(fs::read(&p).unwrap(), original);
 
@@ -524,19 +438,9 @@ impl Drop for ReadOnly {
 }
 
 #[cfg(unix)]
+#[cfg(unix)]
 #[test]
 fn unwritable_source_asks_for_folder() {
-    unwritable_source_asks_for_folder_via(Via::Remove);
-}
-
-#[cfg(unix)]
-#[test]
-fn unwritable_source_asks_for_folder_when_cleaning() {
-    unwritable_source_asks_for_folder_via(Via::Clean);
-}
-
-#[cfg(unix)]
-fn unwritable_source_asks_for_folder_via(via: Via) {
     let models = common::models_dir();
     let f = fixture(models.clone());
     let tmp = tempfile::tempdir().unwrap();
@@ -552,22 +456,20 @@ fn unwritable_source_asks_for_folder_via(via: Via) {
     let before = bytes_of(&paths);
     let _guard = ReadOnly::new(&card);
     let ids = add(&f.core, &paths);
-    via.ready_small(&f.core, &ids, (10, 10, 90, 70));
+    ready_small(&f.core, &ids, (10, 10, 90, 70));
 
-    if matches!(via, Via::Remove) {
-        let check = f.core.check_output().unwrap();
-        assert!(!check.ok);
-        assert_eq!(
-            check.unwritable,
-            [puw_app::photos::real_path(&card)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()]
-        );
-    }
+    let check = f.core.check_output().unwrap();
+    assert!(!check.ok);
+    assert_eq!(
+        check.unwritable,
+        [puw_app::photos::real_path(&card)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()]
+    );
     let rec = Recorder::default();
     assert!(matches!(
-        via.run(&f.core, &|e| rec.push(e)),
+        f.core.clean(&|e| rec.push(e)),
         Err(AppError::NoWritableOutput)
     ));
     assert!(rec.events().is_empty(), "{:?}", rec.events());
@@ -576,14 +478,12 @@ fn unwritable_source_asks_for_folder_via(via: Via) {
     let chosen = tmp.path().join("chosen");
     fs::create_dir(&chosen).unwrap();
     f.core.set_output_override(Some(chosen.clone()));
-    if matches!(via, Via::Remove) {
-        assert!(f.core.check_output().unwrap().ok);
-    }
+    assert!(f.core.check_output().unwrap().ok);
     if models.is_none() {
         eprintln!("skipped the run: PUW_MODELS_DIR not set");
         return;
     }
-    let report = via.run(&f.core, &|_| {}).unwrap();
+    let report = f.core.clean(&|_| {}).unwrap();
     assert_eq!(report.done.len(), 2, "{report:?}");
     assert_eq!(names_in(&chosen), ["0.jpg", "1.jpg"]);
     assert_eq!(names_in(&card), ["0.jpg", "1.jpg"]);
@@ -591,35 +491,24 @@ fn unwritable_source_asks_for_folder_via(via: Via) {
 
     // Without the chosen folder the photos' own folder is asked for again.
     f.core.set_output_override(None);
-    if matches!(via, Via::Remove) {
-        assert!(!f.core.check_output().unwrap().ok);
-    }
+    assert!(!f.core.check_output().unwrap().ok);
     assert!(matches!(
-        via.run(&f.core, &|_| {}),
+        f.core.clean(&|_| {}),
         Err(AppError::NoWritableOutput)
     ));
 }
 
 #[test]
 fn vanished_photo_is_a_failure() {
-    vanished_photo_is_a_failure_via(Via::Remove);
-}
-
-#[test]
-fn vanished_photo_is_a_failure_when_cleaning() {
-    vanished_photo_is_a_failure_via(Via::Clean);
-}
-
-fn vanished_photo_is_a_failure_via(via: Via) {
     let Some(f) = model_fixture() else { return };
     let tmp = tempfile::tempdir().unwrap();
     let paths = copy_fixed(tmp.path(), 3);
     let ids = add(&f.core, &paths);
-    via.ready_fixed(&f.core, &ids);
+    ready_fixed(&f.core, &ids);
     fs::remove_file(&paths[0]).unwrap();
 
     let rec = Recorder::default();
-    let report = via.run(&f.core, &|e| rec.push(e)).unwrap();
+    let report = f.core.clean(&|e| rec.push(e)).unwrap();
     assert!(!report.cancelled);
     assert_eq!(
         report.done.iter().map(|d| d.id).collect::<Vec<_>>(),
@@ -663,15 +552,6 @@ fn vanished_photo_is_a_failure_via(via: Via) {
 
 #[test]
 fn damaged_photos_are_failures() {
-    damaged_photos_are_failures_via(Via::Remove);
-}
-
-#[test]
-fn damaged_photos_are_failures_when_cleaning() {
-    damaged_photos_are_failures_via(Via::Clean);
-}
-
-fn damaged_photos_are_failures_via(via: Via) {
     let Some(f) = model_fixture() else { return };
     let tmp = tempfile::tempdir().unwrap();
     // Each header is fine (the photos are added); the pixel data is not.
@@ -694,8 +574,8 @@ fn damaged_photos_are_failures_via(via: Via) {
 
     let ids = add(&f.core, &[cut, good, png]);
     // The readable photo first: it starts the group.
-    via.ready_small(&f.core, &[ids[1], ids[0], ids[2]], (10, 10, 90, 70));
-    let report = via.run(&f.core, &|_| {}).unwrap();
+    ready_small(&f.core, &[ids[1], ids[0], ids[2]], (10, 10, 90, 70));
+    let report = f.core.clean(&|_| {}).unwrap();
     assert_eq!(
         report.done.iter().map(|d| d.id).collect::<Vec<_>>(),
         [ids[1]],
@@ -720,27 +600,18 @@ fn damaged_photos_are_failures_via(via: Via) {
 
 #[test]
 fn cancel_discards_current_keeps_completed() {
-    cancel_discards_current_keeps_completed_via(Via::Remove);
-}
-
-#[test]
-fn cancel_discards_current_keeps_completed_when_cleaning() {
-    cancel_discards_current_keeps_completed_via(Via::Clean);
-}
-
-fn cancel_discards_current_keeps_completed_via(via: Via) {
     let Some(f) = model_fixture() else { return };
     let tmp = tempfile::tempdir().unwrap();
     let paths = copy_fixed(tmp.path(), 3);
     let ids = add(&f.core, &paths);
-    via.ready_fixed(&f.core, &ids);
+    ready_fixed(&f.core, &ids);
 
     // Cancel inside the second photo's work: its first event says it starts, the second one
     // comes from the remover.
     let seen = AtomicU32::new(0);
     let core = &f.core;
-    let report = via
-        .run(core, &|e| {
+    let report = core
+        .clean(&|e| {
             if let ProgressEvent::Removing { photo, .. } = e
                 && photo == ids[1]
                 && seen.fetch_add(1, Ordering::SeqCst) == 1
@@ -761,7 +632,7 @@ fn cancel_discards_current_keeps_completed_via(via: Via) {
     // The next run is not cancelled, and does only the unfinished photos: the finished one is
     // listed with its result, not saved twice.
     let rec = Recorder::default();
-    let again = via.run(&f.core, &|e| rec.push(e)).unwrap();
+    let again = f.core.clean(&|e| rec.push(e)).unwrap();
     assert!(!again.cancelled);
     assert_eq!(again.done.len(), 3);
     assert!(
@@ -774,53 +645,13 @@ fn cancel_discards_current_keeps_completed_via(via: Via) {
         ["00.png", "01.png", "02.png"]
     );
     // With everything finished, a new run saves nothing new.
-    let third = via.run(&f.core, &|_| {}).unwrap();
+    let third = f.core.clean(&|_| {}).unwrap();
     assert_eq!(third.done, again.done);
     assert_eq!(names_in(&tmp.path().join(PHOTOS).join(OUT)).len(), 3);
 }
 
 #[test]
-fn blockers_refuse_removal() {
-    let f = fixture(None);
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = copy_fixed(tmp.path(), 2);
-    let ids = add(&f.core, &paths);
-    let gt = truth("00.png");
-    f.core
-        .put_draft(ids[0], gt.width(), gt.height(), gt.into_raw())
-        .unwrap();
-    f.core.confirm_set_area(ids[0]).unwrap();
-    // Photo 1 was not looked at yet.
-    assert_eq!(f.core.removal_blockers(), [ids[1]]);
-    let rec = Recorder::default();
-    assert!(matches!(
-        f.core.remove(&|e| rec.push(e)),
-        Err(AppError::NotReady)
-    ));
-    assert!(rec.events().is_empty());
-    assert!(names_in(&tmp.path().join(PHOTOS).join(OUT)).is_empty());
-
-    // Nothing ticked: nothing to remove.
-    f.core.set_included(ids[0], false).unwrap();
-    f.core.remove_photo(ids[1]).unwrap();
-    assert!(f.core.removal_blockers().is_empty());
-    assert!(matches!(
-        f.core.remove(&|_| {}),
-        Err(AppError::NothingToRemove)
-    ));
-}
-
-#[test]
 fn stale_partials_removed() {
-    stale_partials_removed_via(Via::Remove);
-}
-
-#[test]
-fn stale_partials_removed_when_cleaning() {
-    stale_partials_removed_via(Via::Clean);
-}
-
-fn stale_partials_removed_via(via: Via) {
     // No models: the run stops when the remover cannot load, after the clean-up.
     let f = fixture(None);
     let tmp = tempfile::tempdir().unwrap();
@@ -846,8 +677,8 @@ fn stale_partials_removed_via(via: Via) {
         fs::write(out.join(n), b"x").unwrap();
     }
     let ids = add(&f.core, std::slice::from_ref(&p));
-    via.ready_small(&f.core, &ids, (10, 10, 90, 70));
-    assert!(via.run(&f.core, &|_| {}).is_err());
+    ready_small(&f.core, &ids, (10, 10, 90, 70));
+    assert!(f.core.clean(&|_| {}).is_err());
     let mut want: Vec<String> = kept.to_vec();
     want.sort();
     assert_eq!(names_in(&out), want);
@@ -910,20 +741,11 @@ fn preview_loads_remover_once() {
 
 #[test]
 fn fallback_notice_once() {
-    fallback_notice_once_via(Via::Remove);
-}
-
-#[test]
-fn fallback_notice_once_when_cleaning() {
-    fallback_notice_once_via(Via::Clean);
-}
-
-fn fallback_notice_once_via(via: Via) {
     let Some(f) = model_fixture() else { return };
     let tmp = tempfile::tempdir().unwrap();
     let paths = copy_fixed(tmp.path(), 3);
     let ids = add(&f.core, &paths);
-    via.ready_fixed(&f.core, &ids);
+    ready_fixed(&f.core, &ids);
     // The remover's next run on the graphics card fails; it continues on the processor.
     f.core
         .engine()
@@ -931,7 +753,7 @@ fn fallback_notice_once_via(via: Via) {
         .simulate_gpu_failure(ModelKind::Lama)
         .unwrap();
     let rec = Recorder::default();
-    let report = via.run(&f.core, &|e| rec.push(e)).unwrap();
+    let report = f.core.clean(&|e| rec.push(e)).unwrap();
     assert_eq!(report.done.len(), 3, "{report:?}");
     let notices: Vec<ProgressEvent> = rec
         .events()
@@ -942,7 +764,7 @@ fn fallback_notice_once_via(via: Via) {
 
     // A later run that stays on the processor says nothing.
     let rec = Recorder::default();
-    via.run(&f.core, &|e| rec.push(e)).unwrap();
+    f.core.clean(&|e| rec.push(e)).unwrap();
     assert!(
         !rec.events()
             .iter()
@@ -950,24 +772,33 @@ fn fallback_notice_once_via(via: Via) {
     );
 }
 
+/// Group 1 over the first `fixed` copy (and the second, so it is a group of two), its drawing
+/// the ground truth of `00`, with `extra` also painted in.
+fn drawn_group(core: &AppCore, paths: &[PathBuf], extra: &[(u32, u32)]) -> u32 {
+    let ids = add(core, paths);
+    let n = core.move_photos(&ids, MoveTo::NewGroup).unwrap().unwrap();
+    let mut gt = truth("00.png");
+    for &(x, y) in extra {
+        gt.put_pixel(x, y, image::Luma([255]));
+    }
+    core.put_shape(n, gt.width(), gt.height(), gt.into_raw())
+        .unwrap();
+    n
+}
+
 #[test]
-fn save_watermark_roundtrip() {
+fn save_group_roundtrip() {
     let f = fixture(None);
     let tmp = tempfile::tempdir().unwrap();
-    let paths = copy_fixed(tmp.path(), 1);
-    let id = add(&f.core, &paths)[0];
+    let paths = copy_fixed(tmp.path(), 2);
     assert!(matches!(
-        f.core.save_watermark(1, "x"),
+        f.core.save_group(1, "x"),
         Err(AppError::NothingToRemove)
     ));
-    let gt = truth("00.png");
-    f.core
-        .put_draft(id, gt.width(), gt.height(), gt.into_raw())
-        .unwrap();
-    f.core.confirm_set_area(id).unwrap();
+    let n = drawn_group(&f.core, &paths, &[]);
 
     let name = default_watermark_name(Date::from_calendar_date(2026, Month::November, 25).unwrap());
-    let saved = f.core.save_watermark(1, &name).unwrap();
+    let saved = f.core.save_group(n, &name).unwrap();
     let list = f.core.list_saved().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(
@@ -994,21 +825,11 @@ fn save_watermark_roundtrip() {
         .count();
     assert!(reddish > 100, "{reddish} tinted pixels");
 
-    // The library file holds what was learned from the photo.
-    assert_eq!(
-        puw_core::Library::open(&f.dirs.watermarks)
-            .unwrap()
-            .list()
-            .unwrap()[0]
-            .template,
-        *f.core.confirmed_template().unwrap()
-    );
-
     f.core.rename_saved(&saved, "  Studio  ").unwrap();
     assert_eq!(f.core.list_saved().unwrap()[0].name, "Studio");
     let e = f.core.rename_saved(&saved, "   ").unwrap_err();
     assert!(user_message(&e).contains("name"), "{}", user_message(&e));
-    assert!(f.core.save_watermark(1, " ").is_err());
+    assert!(f.core.save_group(n, " ").is_err());
     assert_eq!(f.core.list_saved().unwrap().len(), 1);
 
     f.core.delete_saved(&saved).unwrap();
@@ -1022,19 +843,12 @@ fn save_watermark_roundtrip() {
 fn saved_picture_leaves_out_a_stray_dot() {
     let f = fixture(None);
     let tmp = tempfile::tempdir().unwrap();
-    let paths = copy_fixed(tmp.path(), 1);
-    let id = add(&f.core, &paths)[0];
-    let mut gt = truth("00.png");
-    for y in 30..54 {
-        for x in 30..54 {
-            gt.put_pixel(x, y, image::Luma([255]));
-        }
-    }
-    f.core
-        .put_draft(id, gt.width(), gt.height(), gt.into_raw())
-        .unwrap();
-    f.core.confirm_set_area(id).unwrap();
-    let saved = f.core.save_watermark(1, "Dot").unwrap();
+    let paths = copy_fixed(tmp.path(), 2);
+    let dot: Vec<(u32, u32)> = (30..54)
+        .flat_map(|y| (30..54).map(move |x| (x, y)))
+        .collect();
+    let n = drawn_group(&f.core, &paths, &dot);
+    let saved = f.core.save_group(n, "Dot").unwrap();
     let png = f.core.saved_thumbnail(&saved).unwrap();
     let (tw, th) = image::load_from_memory(&png)
         .unwrap()
@@ -1049,11 +863,11 @@ fn saved_picture_leaves_out_a_stray_dot() {
 }
 
 /// One 300x200 photo with an area, ready for removal.
-fn one_small_photo(core: &AppCore, dir: &Path, via: Via) -> u32 {
+fn one_small_photo(core: &AppCore, dir: &Path) -> u32 {
     let p = dir.join("s.jpg");
     write_jpeg(&p, &photo_with_block(300, 200, (20, 20, 80, 60)), None);
     let id = add(core, &[p])[0];
-    via.ready_small(core, &[id], (10, 10, 90, 70));
+    ready_small(core, &[id], (10, 10, 90, 70));
     id
 }
 
@@ -1068,7 +882,11 @@ fn notices(events: &[ProgressEvent]) -> usize {
 fn fallback_in_preview_is_announced_once() {
     let Some(f) = model_fixture() else { return };
     let tmp = tempfile::tempdir().unwrap();
-    let id = one_small_photo(&f.core, tmp.path(), Via::Remove);
+    let id = one_small_photo(&f.core, tmp.path());
+    let (w, h) = f.core.edit_size(id).unwrap();
+    f.core
+        .put_draft(id, w, h, rect_area(w, h, 10, 10, 90, 70))
+        .unwrap();
     f.core
         .engine()
         .unwrap()
@@ -1079,24 +897,15 @@ fn fallback_in_preview_is_announced_once() {
     assert_eq!(notices(&rec.events()), 1, "{:?}", rec.events());
     // Already said: the run after it does not repeat it.
     let rec = Recorder::default();
-    assert_eq!(f.core.remove(&|e| rec.push(e)).unwrap().done.len(), 1);
+    assert_eq!(f.core.clean(&|e| rec.push(e)).unwrap().done.len(), 1);
     assert_eq!(notices(&rec.events()), 0);
 }
 
 #[test]
 fn fallback_outside_a_run_is_not_missed() {
-    fallback_outside_a_run_is_not_missed_via(Via::Remove);
-}
-
-#[test]
-fn fallback_outside_a_run_is_not_missed_when_cleaning() {
-    fallback_outside_a_run_is_not_missed_via(Via::Clean);
-}
-
-fn fallback_outside_a_run_is_not_missed_via(via: Via) {
     let Some(f) = model_fixture() else { return };
     let tmp = tempfile::tempdir().unwrap();
-    let id = one_small_photo(&f.core, tmp.path(), via);
+    one_small_photo(&f.core, tmp.path());
     // The remover falls back while the app is not watching (no preview, no run).
     let engine = f.core.engine().unwrap();
     engine.simulate_gpu_failure(ModelKind::Lama).unwrap();
@@ -1106,28 +915,25 @@ fn fallback_outside_a_run_is_not_missed_via(via: Via) {
     puw_core::inpaint::inpaint(&engine, &img, &area, None, puw_core::Progress::none()).unwrap();
     // The next run says it, once.
     let rec = Recorder::default();
-    assert_eq!(via.run(&f.core, &|e| rec.push(e)).unwrap().done.len(), 1);
+    assert_eq!(f.core.clean(&|e| rec.push(e)).unwrap().done.len(), 1);
     assert_eq!(notices(&rec.events()), 1);
-    // The preview is the old way's: it has no board to read.
-    if matches!(via, Via::Remove) {
-        let rec = Recorder::default();
-        f.core.preview(id, &|e| rec.push(e)).unwrap();
-        assert_eq!(notices(&rec.events()), 0);
-    }
 }
 
-/// One run removes the watermark of every group, each with its own area, and reports the
-/// photos it left alone and the ones it could not read.
+/// One run cleans every group, each with its own drawing, and leaves alone the photo in no
+/// group and the one that cannot be read.
 #[test]
 fn one_run_removes_every_group() {
     let Some(f) = model_fixture() else { return };
     let tmp = tempfile::tempdir().unwrap();
     let marked = fixed().join("marked");
-    let photos = tmp.path().join("photos");
+    let photos = tmp.path().join("marked");
     fs::create_dir_all(&photos).unwrap();
-    let copy = |from: &Path, name: &str| {
+    fs::create_dir_all(tmp.path().join("mask")).unwrap();
+    // The photo and, next to `marked/`, its truth: the first guess finding takes.
+    let copy = |from: &Path, truth: &GrayImage, name: &str| {
         let to = photos.join(name);
         fs::copy(from, &to).unwrap();
+        truth.save(tmp.path().join("mask").join(name)).unwrap();
         to
     };
     let logos = common::logo_photos(tmp.path(), 2);
@@ -1135,6 +941,7 @@ fn one_run_removes_every_group() {
         .join("negative")
         .join("marked")
         .join("04.png");
+    let (pw, ph) = image::image_dimensions(&plain_src).unwrap();
     let jpg = jpeg(
         &RgbImage::from_fn(300, 200, |x, y| Rgb([x as u8, y as u8, 90])),
         85,
@@ -1142,40 +949,35 @@ fn one_run_removes_every_group() {
     let broken = photos.join("broken.jpg");
     fs::write(&broken, &jpg[..jpg.len() * 2 / 3]).unwrap();
     let paths = vec![
-        copy(&marked.join("00.png"), "a-fixed-00.png"),
-        copy(&marked.join("01.png"), "a-fixed-01.png"),
-        copy(&logos[0].0, "b-logo-0.png"),
-        copy(&logos[1].0, "b-logo-1.png"),
-        copy(&plain_src, "c-plain.png"),
+        copy(&marked.join("00.png"), &truth("00.png"), "a-fixed-00.png"),
+        copy(&marked.join("01.png"), &truth("01.png"), "a-fixed-01.png"),
+        copy(&logos[0].0, &logos[0].1, "b-logo-0.png"),
+        copy(&logos[1].0, &logos[1].1, "b-logo-1.png"),
+        copy(&plain_src, &GrayImage::new(pw, ph), "c-plain.png"),
         broken,
     ];
     let ids = add(&f.core, &paths);
     let originals: Vec<RgbImage> = paths[..4].iter().map(|p| load(p).unwrap().rgb).collect();
+    let out = tmp.path().join("out");
+    f.core.set_output_override(Some(out.clone()));
 
-    confirm_and_match_one(&f.core, ids[0]);
-    let gt = &logos[0].1;
+    let calls = common::Calls::default();
     f.core
-        .put_draft(ids[2], gt.width(), gt.height(), gt.clone().into_raw())
+        .find_groups_with(&common::noop, &common::truth_guess(&calls))
         .unwrap();
-    f.core.confirm_new_group(ids[2]).unwrap();
-    f.core.match_all(&|_| {}).unwrap();
-    // The logo moves, and its drawing reaches into a speck of the set's layer (scene the logo
-    // photos happen to share), so the photo the search finds it on is `Unsure`: the person
-    // opens it and keeps it.
-    for st in f.core.photo_states() {
-        if st.status == AreaStatus::Unsure && st.id == ids[3] {
-            f.core.open_photo(st.id).unwrap();
-        }
-    }
-    common::settle(&f.core);
-    let g = f.core.groups();
-    assert_eq!(
-        g.groups.iter().map(|i| i.photos).collect::<Vec<_>>(),
-        [2, 2],
-        "{g:?}"
-    );
+    // A logo that moves can be a "?" (its drawing reaches into a speck of the set's layer, a
+    // scene the logo photos happen to share): the person looks at it and keeps it.
+    look_at_all(&f.core);
+    let b = f.core.board();
+    common::assert_board_counts(&b, ids.len());
+    // The groups are numbered in the order finding made them, which is not the photos' order.
+    let mut sets: Vec<Vec<u32>> = common::group_sets(&b).into_iter().map(|g| g.1).collect();
+    sets.sort();
+    assert_eq!(sets, [vec![ids[0], ids[1]], vec![ids[2], ids[3]]], "{b:?}");
+    assert_eq!(b.not_grouped, [ids[4]], "{b:?}");
+    assert_eq!(b.unreadable, [ids[5]], "{b:?}");
 
-    let report = f.core.remove(&|_| {}).unwrap();
+    let report = f.core.clean(&|_| {}).unwrap();
     assert!(!report.cancelled);
     assert_eq!(
         report.done.iter().map(|d| d.id).collect::<Vec<_>>(),
@@ -1203,30 +1005,14 @@ fn one_run_removes_every_group() {
         let mean = sum as f64 / n as f64;
         assert!(mean > 10.0, "photo {k}: {mean}");
     }
+    // The photo in no group and the one that cannot be read are not cleaned, and neither is a
+    // failure of this run.
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert_eq!(names_in(&out).len(), 4, "{:?}", names_in(&out));
     assert_eq!(
-        report.left_out.iter().map(|l| l.id).collect::<Vec<_>>(),
-        [ids[4]]
-    );
-    assert_eq!(report.left_out[0].name, "c-plain.png");
-    assert_eq!(report.failed.len(), 1, "{report:?}");
-    assert_eq!(report.failed[0].id, ids[5]);
-    assert!(
-        report.failed[0].reason.contains("could not be opened"),
-        "{}",
-        report.failed[0].reason
-    );
-    assert_eq!(
-        report.done.len() + report.failed.len() + report.left_out.len(),
+        report.done.len() + b.not_grouped.len() + b.unreadable.len(),
         f.core.photos().len()
     );
-}
-
-fn confirm_and_match_one(core: &AppCore, id: u32) {
-    let gt = truth("00.png");
-    core.put_draft(id, gt.width(), gt.height(), gt.into_raw())
-        .unwrap();
-    core.confirm_set_area(id).unwrap();
-    core.match_all(&|_| {}).unwrap();
 }
 
 // ---- Cleaning the board's groups (Task 6) ----
@@ -1367,10 +1153,7 @@ fn clean_skips_unpicked_and_not_grouped() {
         [ids[0], ids[2], ids[3]],
         "{report:?}"
     );
-    assert!(
-        report.failed.is_empty() && report.left_out.is_empty(),
-        "{report:?}"
-    );
+    assert!(report.failed.is_empty(), "{report:?}");
     assert_eq!(starts(&rec.events()), [ids[0], ids[2], ids[3]]);
     assert_eq!(names_in(b.out.path()).len(), 3);
 }

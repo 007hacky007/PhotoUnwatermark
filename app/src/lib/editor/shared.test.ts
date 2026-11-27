@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { Spot, StripPlacement } from '../types';
+import type { Spot } from '../types';
 import { andThen, IDENTITY_SPOT, scaleAbout, shift, turnAbout } from './affine';
 import { fillRect, stampLine, type Area } from './paint';
-import { fromPlacement, SharedDrawing } from './shared';
+import { SharedDrawing } from './shared';
 
 const area = (w: number, h: number): Area => ({ w, h, data: new Uint8Array(w * h) });
 const found = (scaleX: number, scaleY: number, dx: number, dy: number): Spot => ({
@@ -137,21 +137,6 @@ describe('SharedDrawing', () => {
     expect(d.area.data).toEqual(first);
     expect(d.canRedo()).toBe(true);
     expect(new Set(revisions).size).toBe(revisions.length);
-  });
-
-  it('placementsBecomeSpots', () => {
-    const p = (status: StripPlacement['status'], scaleX = 2, scaleY = 3, dx = 5, dy = 7): StripPlacement => ({
-      status,
-      scaleX,
-      scaleY,
-      dx,
-      dy,
-    });
-    expect(fromPlacement(p('found'))).toEqual({ a: 2, b: 0, c: 5, d: 0, e: 3, f: 7 });
-    expect(fromPlacement(p('unsure'))).toEqual({ a: 2, b: 0, c: 5, d: 0, e: 3, f: 7 });
-    expect(fromPlacement(p('notFound', 0, 0, 0, 0))).toBeNull();
-    expect(fromPlacement(p('found', 0, 1, 0, 0))).toBeNull();
-    expect(fromPlacement(p('found', Number.NaN))).toBeNull();
   });
 
   it('carryBackWithoutAnInverseChangesNothing', () => {

@@ -10,13 +10,12 @@
 //! only nesting is `engine` -> `settings` (reading `prefer_gpu` while the engine is created);
 //! nothing takes them the other way round, so the locks cannot deadlock.
 //!
-//! [`AppCore::match_all`] and [`AppCore::look_for_more`] also have a counter lock of their own
-//! (and the finding a progress lock), held while each `Matching` (or `Finding`) event is made
-//! and sent so that events go out one at a time. A worker takes it only after it has released
-//! the session, and no `AppCore` lock is ever held when it is taken (making a `Finding` event
-//! locks the session inside it, briefly, and releases it before the event is sent), so a
-//! callback that calls back into `AppCore` (to cancel, or to read the board) cannot deadlock
-//! either.
+//! [`AppCore::look_for_more`] also has a counter lock of its own (and the finding a progress
+//! lock), held while each `Finding` event is made and sent so that events go out one at a time.
+//! A worker takes it only after it has released the session, and no `AppCore` lock is ever
+//! held when it is taken (making a `Finding` event locks the session inside it, briefly, and
+//! releases it before the event is sent), so a callback that calls back into `AppCore` (to
+//! cancel, or to read the board) cannot deadlock either.
 //!
 //! The finding ([`AppCore::find_groups`]) is the one job that runs in the background, while the
 //! person works on the board: it holds the job slot as a background job, so every other job
@@ -25,18 +24,15 @@
 //! pass's inputs, to store one result and to take the numbers of an event (see `core/find.rs`),
 //! so a board call waits at most for one such store.
 //!
-//! A long call (detection, model loading, the saved-watermark offer, starting a group from a saved
-//! watermark, matching, adding, removing or clearing photos, confirming a group's area, clearing
-//! the groups, placing the drawing on a strip photo, the preview, the removal run, saving the
-//! watermark, removing the downloaded data) holds the job slot from start to end, so only one runs
-//! at a time and another one gets [`AppError::Busy`]. It locks the session to copy its inputs,
-//! works without it, and locks it again to store the results (matching stores each photo's result
-//! as soon as it is ready, and so does the removal run). Because the photo list changes only inside
-//! the job slot, the photos a job read are still there when it stores the results. Everything else
-//! (the photo list, areas, drafts, photo states and edits, images, settings, the saved-watermark
-//! list) answers while a job runs; a match result never replaces an area the person saved for that
-//! photo in the meantime, and the removal run works with the photos and areas it copied when it
-//! started.
+//! A long call (model loading, adding, removing or clearing photos, looking for more, saving a
+//! group's watermark, the preview, the cleaning run, removing the downloaded data) holds the job
+//! slot from start to end, so only one runs at a time and another one gets [`AppError::Busy`].
+//! It locks the session to copy its inputs, works without it, and locks it again to store the
+//! results (the cleaning run stores each photo's result as soon as it is ready). Because the
+//! photo list changes only inside the job slot, the photos a job read are still there when it
+//! stores the results. Everything else (the photo list, the board, drafts, images, settings, the
+//! saved-watermark list) answers while a job runs, and the cleaning run works with the photos and
+//! areas it copied when it started.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -44,59 +40,34 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use image::RgbImage;
-use puw_core::mask::{self, Mask};
 use puw_core::{
-    Engine, EngineOptions, Error, FindProfile, Guess, GuessOptions, Library, ModelKind, ModelPaths,
-    Progress, SetLayers, WatermarkTemplate, build_set_layers, build_template, guess_photo, load,
-    pick_representative, representative_sample,
+    Engine, EngineOptions, Error, FindProfile, ModelKind, ModelPaths, Progress, SetLayers,
+    build_set_layers,
 };
-use serde::Serialize;
 
 use crate::device::{self, DeviceFix, DeviceStatus, Platform};
 use crate::download::{self, model_assets};
 use crate::image_cache::ImageCache;
-use crate::images::{self, area_from_edit};
+use crate::images;
 use crate::jobs::{Events, Job, JobSlot, LoadPurpose, ProgressEvent, with_ticker};
 use crate::match_cache::MatchCache;
 use crate::photos::{AddResult, PhotoId, PhotoInfo, Problem};
-use crate::session::{Area, Draft, SavedOrigin, Session};
+use crate::session::{Draft, Session};
 use crate::{AppError, DataDirs, OutputRule, Result, Settings, load_fraction};
 
 mod board;
 mod find;
 mod remove;
 mod saved;
-mod step3;
-mod strip;
 
 pub use find::{FindReport, GuessFn, ROUND_CAP};
-pub use remove::{Done, Failed, LeftOut, OutputCheck, PREVIEW_LONG_SIDE, RemoveReport};
+pub use remove::{Done, Failed, OutputCheck, PREVIEW_LONG_SIDE, RemoveReport};
 pub use saved::{SavedInfo, default_watermark_name};
-pub use step3::{AreaStatus, GroupInfo, GroupsState, MatchSummary, PhotoState};
-pub(crate) use strip::StripCache;
-pub use strip::{Placed, StripPlacement};
 
 /// Load speed assumed for a model that was never loaded on this computer.
 const LOAD_BYTES_PER_SECOND: f32 = 20_000_000.0;
 /// Photos a saved watermark is tried on before it is offered.
 const SUGGEST_PHOTOS: usize = 5;
-
-/// The photos the step-2 editor can show, and the one it opens first.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DetectOutcome {
-    pub sample: Vec<PhotoId>,
-    pub representative: PhotoId,
-}
-
-/// A saved watermark that seems to be on these photos.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Suggestion {
-    pub id: String,
-    pub name: String,
-}
 
 /// The app's session: settings, engine, photos, areas and cached images.
 pub struct AppCore {
@@ -282,8 +253,7 @@ impl AppCore {
     }
 
     /// Adds files and folders. Results of earlier runs (in the output folder) are left out.
-    /// When a photo is added, every group is cleared ([`AppCore::clear_groups`]); the groups
-    /// board stays.
+    /// The board stays; the new photos show as not looked at yet.
     pub fn add_paths(&self, paths: &[PathBuf]) -> Result<AddResult> {
         let _job = self.jobs.start()?;
         let rule = self.settings().output;
@@ -295,21 +265,15 @@ impl AppCore {
         if !result.added.is_empty() {
             // The board stays; the new photos are not looked at and show as not grouped.
             s.board.bump();
-            if !s.groups.is_empty() {
-                s.clear_groups();
-            }
         }
         Ok(result)
     }
 
-    /// Removes photo `id` from the list; every group is cleared ([`AppCore::clear_groups`]).
+    /// Removes photo `id` from the list and from its group; the board stays.
     pub fn remove_photo(&self, id: PhotoId) -> Result<()> {
         let _job = self.jobs.start()?;
         let mut s = self.session();
         s.remove(id);
-        if !s.groups.is_empty() {
-            s.clear_groups();
-        }
         drop(s);
         self.images.remove(id);
         lock(&self.match_cache).forget(id);
@@ -426,205 +390,14 @@ impl AppCore {
         let _ = s.save(&self.dirs.settings);
     }
 
-    /// A saved watermark found on most of up to [`SUGGEST_PHOTOS`] photos spread over the
-    /// photos with no group (no model needed). `None` when there is no such photo.
-    pub fn suggest_saved(&self) -> Result<Option<Suggestion>> {
-        let job = self.jobs.start()?;
-        let library = Library::open(&self.dirs.watermarks)?;
-        let saved = library.list()?;
-        if saved.is_empty() {
-            return Ok(None);
-        }
-        let paths: Vec<PathBuf> = self
-            .session()
-            .ungrouped()
-            .into_iter()
-            .map(|u| u.1)
-            .collect();
-        let mut imgs: Vec<RgbImage> = Vec::new();
-        for i in spread(paths.len(), SUGGEST_PHOTOS) {
-            job.check()?;
-            // A photo that cannot be read just does not take part.
-            if let Ok(p) = load(&paths[i]) {
-                imgs.push(p.rgb);
-            }
-        }
-        let refs: Vec<&RgbImage> = imgs.iter().collect();
-        let Some((id, _)) = library.suggest_until(&refs, job.flag())? else {
-            return Ok(None);
-        };
-        Ok(saved.into_iter().find(|w| w.id == id).map(|w| Suggestion {
-            id: w.id,
-            name: w.name,
-        }))
-    }
-
-    /// The first guess for the next group: finds the watermark on a few of the photos with no
-    /// group (all photos while there is no group; [`representative_sample`], leaving out any
-    /// that cannot be read) after loading the detection models and reading those photos (their
-    /// batch layers are kept, built from them only). The guesses become those photos' step-2
-    /// areas ([`AppCore::start_area`]); every step-2 guess and draft from before is dropped,
-    /// and the outcome is kept as the last first guess. Groups, ticks and results stay as they
-    /// are. Fails with [`AppError::NotReady`] until the next group can start.
-    ///
-    /// Stopped part way, it leaves the guesses and the last first guess as they were, but
-    /// keeps the batch layers once they are read. Matching reads them again whenever they miss
-    /// a photo it matches, so they never stand in for photos they were not built from.
-    pub fn detect(&self, ev: Events) -> Result<DetectOutcome> {
-        let job = self.jobs.start()?;
-        self.ready_for_next_group()?;
-        let (ids, paths): (Vec<PhotoId>, Vec<PathBuf>) = self
-            .session()
-            .ungrouped()
-            .into_iter()
-            .map(|(id, path, _)| (id, path))
-            .unzip();
-        if ids.is_empty() {
-            return Err(not_found("no photos to look at"));
-        }
-        let engine = self.ensure_models_in(
-            &job,
-            &[ModelKind::Segmenter, ModelKind::Face],
-            LoadPurpose::Finder,
-            ev,
-        )?;
-        let layers = self.read_layers(&job, ev, &ids, &paths)?;
-
-        let opts = GuessOptions::default();
-        let looked = self.look_at_sample(&job, &ids, &paths, ev, |photo| {
-            guess_photo(&engine, photo, &layers, &opts)
-        })?;
-        let (sample, guesses): (Vec<PhotoId>, Vec<Guess>) = looked.into_iter().unzip();
-        let representative = sample[pick_representative(&guesses)];
-
-        let outcome = DetectOutcome {
-            sample,
-            representative,
-        };
-        let mut s = self.session();
-        s.set_guesses(
-            outcome
-                .sample
-                .iter()
-                .copied()
-                .zip(guesses.into_iter().map(|g| g.mask))
-                .collect(),
-        );
-        s.last_detect = Some(outcome.clone());
-        Ok(outcome)
-    }
-
-    /// The photos the last first guess looked at ([`AppCore::detect`]), for tests.
-    #[doc(hidden)]
-    pub fn last_detect(&self) -> Option<DetectOutcome> {
-        self.session().last_detect.clone()
-    }
-
-    /// Makes the next group (group 1 when there is none) from saved watermark `id`, as it is,
-    /// and returns its number. Every photo in no group is reset first and every step-2 guess
-    /// and draft is dropped, as for any new group. Reads no photo
-    /// and loads no model: [`AppCore::match_all`] then finds the watermark on the photos with
-    /// no group. Fails with [`AppError::NotReady`] until the next group can start.
-    pub fn use_saved(&self, id: &str) -> Result<u32> {
-        let _job = self.jobs.start()?;
-        self.ready_for_next_group()?;
-        let saved = Library::open(&self.dirs.watermarks)?
-            .list()?
-            .into_iter()
-            .find(|w| w.id == id)
-            .ok_or_else(|| not_found("no such saved watermark"))?;
-        let mut s = self.session();
-        // Ticks and opens do not need the job slot; check again before the group is made.
-        if !s.ready_for_next_group() {
-            return Err(AppError::NotReady);
-        }
-        if s.ungrouped().is_empty() {
-            return Err(not_found("no photos to look at"));
-        }
-        let origin = SavedOrigin { name: saved.name };
-        Ok(s.begin_group(Arc::new(saved.template), None, Some(origin), None))
-    }
-
-    /// The photos step 2 shows for the current group, and the one it opens first. A group
-    /// made from a saved watermark gets them once its matching has finished (kept from then
-    /// on): up to 3 of its members where it was found, the best match first; else the first 3
-    /// photos it was looked for on. Before that they are worked out on every call, from the
-    /// same photos, else from the first 3 photos with no group. Fails with
-    /// [`AppError::NothingToRemove`] when there is no group (or no photo to show).
-    pub fn group_sample(&self) -> Result<DetectOutcome> {
-        self.session()
-            .group_sample()
-            .ok_or(AppError::NothingToRemove)
-    }
-
-    /// Reads photos `ids` (files `paths`) for their batch layers ([`ProgressEvent::Reading`])
-    /// and keeps them, built from those photos.
-    fn read_layers(
-        &self,
-        job: &Job,
-        ev: Events,
-        ids: &[PhotoId],
-        paths: &[PathBuf],
-    ) -> Result<Arc<SetLayers>> {
+    /// Reads the photos in files `paths` for their batch layers ([`ProgressEvent::Reading`]).
+    fn read_layers(&self, job: &Job, ev: Events, paths: &[PathBuf]) -> Result<Arc<SetLayers>> {
         let on_reading = |fraction: f32| ev(ProgressEvent::Reading { fraction });
         let progress = Progress {
             on_fraction: &on_reading,
             cancel: job.flag(),
         };
-        let layers = Arc::new(build_set_layers(paths, &progress)?);
-        self.session().set_layers(layers.clone(), ids);
-        Ok(layers)
-    }
-
-    /// The photos the batch layers were read from, in list order, for tests.
-    #[doc(hidden)]
-    pub fn layer_photos(&self) -> Vec<PhotoId> {
-        let s = self.session();
-        s.photos
-            .infos()
-            .iter()
-            .map(|i| i.id)
-            .filter(|id| s.layers_from.contains(id))
-            .collect()
-    }
-
-    /// Runs `look` on each photo of the [`representative_sample`], one at a time, reporting
-    /// [`ProgressEvent::Looking`]. A photo that cannot be read is left out; when none can be
-    /// read, the first one's error is returned. Never empty.
-    fn look_at_sample<T>(
-        &self,
-        job: &Job,
-        ids: &[PhotoId],
-        paths: &[PathBuf],
-        ev: Events,
-        look: impl Fn(&puw_core::LoadedPhoto) -> puw_core::Result<T>,
-    ) -> Result<Vec<(PhotoId, T)>> {
-        let picks = representative_sample(ids.len());
-        let total = picks.len() as u32;
-        ev(ProgressEvent::Looking { done: 0, total });
-        let mut found = Vec::new();
-        let mut unreadable = None;
-        for (done, &i) in picks.iter().enumerate() {
-            job.check()?;
-            match load(&paths[i]) {
-                Ok(photo) => found.push((ids[i], look(&photo)?)),
-                Err(e) => {
-                    let e = AppError::from(e);
-                    if let Some(p) = Problem::of(&e) {
-                        self.session().photos.set_problem(ids[i], p);
-                    }
-                    unreadable = unreadable.or(Some(e));
-                }
-            }
-            ev(ProgressEvent::Looking {
-                done: done as u32 + 1,
-                total,
-            });
-        }
-        match unreadable {
-            Some(e) if found.is_empty() => Err(e),
-            _ => Ok(found),
-        }
+        Ok(Arc::new(build_set_layers(paths, &progress)?))
     }
 
     /// Size of the image the area of photo `id` is drawn on.
@@ -632,34 +405,6 @@ impl AppCore {
         let s = self.session();
         let info = &s.photos.get(id).ok_or_else(|| no_photo(id))?.info;
         Ok(images::edit_size(info.width, info.height))
-    }
-
-    /// The photo's area at edit size, one byte per pixel (0 or 255), row by row: its own area,
-    /// else where its group's watermark was found, else empty.
-    pub fn area(&self, id: PhotoId) -> Result<Vec<u8>> {
-        self.area_at_edit_size(id, Session::area)
-    }
-
-    /// The area step 2 starts from, at edit size like [`AppCore::area`]: the step-2 guess when
-    /// the photo has one and is in no group, else its area.
-    pub fn start_area(&self, id: PhotoId) -> Result<Vec<u8>> {
-        self.area_at_edit_size(id, Session::start_area)
-    }
-
-    fn area_at_edit_size(
-        &self,
-        id: PhotoId,
-        which: fn(&Session, PhotoId) -> Option<Arc<Area>>,
-    ) -> Result<Vec<u8>> {
-        let (area, (ew, eh)) = {
-            let s = self.session();
-            let info = &s.photos.get(id).ok_or_else(|| no_photo(id))?.info;
-            (which(&s, id), images::edit_size(info.width, info.height))
-        };
-        Ok(match area {
-            Some(a) => a.resized(ew, eh).into_raw(),
-            None => vec![0; ew as usize * eh as usize],
-        })
     }
 
     /// Keeps the area the editor shows for photo `id` (edit size, non-zero = area).
@@ -685,115 +430,6 @@ impl AppCore {
         if let Some(d) = self.session().data.get_mut(&id) {
             d.draft = None;
         }
-    }
-
-    /// Makes the draft of photo `id` (or, without one, its step-2 area, see
-    /// [`AppCore::start_area`]) the current group's watermark area and learns what it looks
-    /// like; with no group yet, this makes group 1. Every photo whose result came from the
-    /// current group waits for matching again (areas saved for single photos stay, and so do
-    /// earlier groups). Fails with [`AppError::NothingToRemove`] when the area is empty.
-    /// Confirming, on a photo the current group found and that has no area of its own, the
-    /// very area it was found with changes nothing (step 3 keeps its results).
-    pub fn confirm_set_area(&self, id: PhotoId) -> Result<()> {
-        self.confirm_area(id, false)
-    }
-
-    /// Like [`AppCore::confirm_set_area`], but makes the next group (group 1 when there is
-    /// none), which becomes the current one. Every photo in no group is reset first; the
-    /// photos of earlier groups stay as they are. Fails with [`AppError::NotReady`] until the
-    /// current group's matching has finished and no unsure photo holds it up.
-    pub fn confirm_new_group(&self, id: PhotoId) -> Result<()> {
-        self.confirm_area(id, true)
-    }
-
-    /// `Ok` when the next group can start: there is no group, or the current group's matching
-    /// has finished and [`AppCore::removal_blockers`] is empty. Else [`AppError::NotReady`].
-    fn ready_for_next_group(&self) -> Result<()> {
-        if self.session().ready_for_next_group() {
-            Ok(())
-        } else {
-            Err(AppError::NotReady)
-        }
-    }
-
-    fn confirm_area(&self, id: PhotoId, new_group: bool) -> Result<()> {
-        let _job = self.jobs.start()?;
-        if new_group {
-            self.ready_for_next_group()?;
-        }
-        let (path, (w, h), draft, start) = {
-            let s = self.session();
-            let entry = s.photos.get(id).ok_or_else(|| no_photo(id))?;
-            let d = s.data.get(&id);
-            (
-                entry.path.clone(),
-                (entry.info.width, entry.info.height),
-                d.and_then(|d| d.draft.clone()),
-                s.start_area(id),
-            )
-        };
-        // The same area confirmed again (step 3, Back, "Looks right" unchanged): nothing to
-        // learn, and every match, tick and look in step 3 stays as it is. Compared at edit
-        // size, where the editor drew it: on a photo larger than that, an area sent back
-        // unchanged is not the full-size area it was shown from.
-        if !new_group {
-            let (ew, eh) = images::edit_size(w, h);
-            let shown = match (&draft, &start) {
-                (Some(d), _) => {
-                    Mask::from_raw(d.w, d.h, d.bytes.clone()).map(|m| mask::binarize(&m))
-                }
-                (None, Some(a)) => Some(a.resized(ew, eh)),
-                (None, None) => None,
-            };
-            let mut s = self.session();
-            if let Some(shown) = shown
-                && !mask::is_empty(&shown)
-                && s.confirms_nothing_new(id, &shown)
-            {
-                if let Some(d) = s.data.get_mut(&id) {
-                    d.draft = None;
-                }
-                return Ok(());
-            }
-        }
-        let area = match (draft, start) {
-            (Some(d), _) => area_from_edit(&d.bytes, d.w, d.h, w, h)?,
-            (None, Some(a)) => a.to_full(),
-            (None, None) => Mask::new(w, h),
-        };
-        if mask::is_empty(&area) {
-            return Err(AppError::NothingToRemove);
-        }
-        let photo = load(&path)?;
-        let area = if area.dimensions() == photo.rgb.dimensions() {
-            area
-        } else {
-            mask::binarize(&mask::resize_any(
-                &area,
-                photo.rgb.width(),
-                photo.rgb.height(),
-            ))
-        };
-        let template = build_template(&photo.rgb, &area);
-        if template.pieces.is_empty() {
-            return Err(AppError::NothingToRemove);
-        }
-        let mut s = self.session();
-        if new_group {
-            // Ticks and opens do not need the job slot; check again with the results stored.
-            if !s.ready_for_next_group() {
-                return Err(AppError::NotReady);
-            }
-            s.confirm_new(id, template, &area);
-        } else {
-            s.confirm_current(id, template, &area);
-        }
-        Ok(())
-    }
-
-    /// What the current group's watermark looks like, once there is a group.
-    pub fn confirmed_template(&self) -> Option<Arc<WatermarkTemplate>> {
-        self.session().current().map(|g| g.template.clone())
     }
 
     /// Small JPEG of photo `id` (long side [`images::THUMB_LONG_SIDE`]), kept in memory. A

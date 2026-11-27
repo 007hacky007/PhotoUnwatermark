@@ -9,7 +9,6 @@ vi.mock('../lib/api', () => ({
   addPaths: vi.fn(),
   removePhoto: vi.fn(),
   listPhotos: vi.fn(),
-  suggestSaved: vi.fn(),
   boardState: vi.fn(),
   findGroups: vi.fn(),
   clearBoard: vi.fn(),
@@ -28,7 +27,6 @@ import { assertPlainText } from './plainText';
 
 const addPaths = vi.mocked(api.addPaths);
 const listPhotos = vi.mocked(api.listPhotos);
-const suggestSaved = vi.mocked(api.suggestSaved);
 const findGroups = vi.mocked(api.findGroups);
 const boardState = vi.mocked(api.boardState);
 const onDragDrop = vi.mocked(api.onDragDrop);
@@ -137,8 +135,7 @@ describe('Add photos', () => {
     listPhotos.mockResolvedValue([photo(1), photo(2)]);
     await fireEvent.click(screen.getByRole('button', { name: copy.addPhotos.choosePhotos }));
     await screen.findByText('2 photos');
-    expect(suggestSaved).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: copy.addPhotos.savedWatermarks })).toBeNull();
+    expect(screen.queryByRole('button', { name: copy.saved.title })).toBeNull();
   });
 
   it('findDisabledWithoutPhotos', async () => {

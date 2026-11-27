@@ -15,13 +15,6 @@ const SAMPLES: Record<string, unknown[][]> = {
     [[{ number: 1, photos: 140 }, { number: 2, photos: 52 }], 38],
   ],
   'copy.board.needDrawing': [[[2]], [[2, 3]]],
-  'copy.groups.line': [
-    [[], 1],
-    [[{ number: 1, photos: 1 }], 0],
-    [[{ number: 1, photos: 140 }, { number: 2, photos: 52 }], 38],
-    [[{ number: 1, photos: 5 }], 0, 1],
-    [[{ number: 1, photos: 140 }, { number: 2, photos: 52 }], 38, 2],
-  ],
 };
 
 /** Every string in `copy`, with each function called for a few sample values. */
@@ -170,18 +163,11 @@ describe('copy', () => {
     expect(line).toBe(
       '1 Add photos > 2 Finding watermarks > 3 Check the groups > 4 Choose photos to clean > 5 Remove > 6 Done',
     );
-    expect(copy.checkWatermark.help).toBe(
-      'We found the watermark and painted it red. Use the Brush to paint over anything we missed and the Eraser to clean up anything that is not watermark.',
-    );
     expect(copy.tools).toEqual({ hand: 'Hand', brush: 'Brush', eraser: 'Eraser', rectangle: 'Rectangle' });
-    expect(copy.checkWatermark.preview).toBe('Preview on this photo');
-    expect(copy.checkWatermark.looksRight).toBe('Looks right →');
-    expect(copy.checkAll.removeFrom(118)).toBe('Remove watermark from 118 photos');
+    expect(copy.board.preview).toBe('Preview on this photo');
     expect(copy.done.openFolder).toBe('Open folder');
     expect(copy.done.saveWatermark).toBe('Save this watermark for next time');
     expect(copy.done.startNewSet).toBe('Start a new set');
-    expect(copy.addPhotos.offer('Studio')).toBe('These look like Studio. Use it?');
-    expect(copy.checkAll.summary(118, 120, 2)).toBe('Found in 118 of 120 photos. 2 need a look.');
     expect(copy.loading.remover).toBe('Getting the watermark remover ready...');
     expect(copy.loading.finder).toBe('Getting the watermark finder ready...');
     expect(copy.device.gpu).toBe('Using graphics card (fast)');
@@ -190,51 +176,6 @@ describe('copy', () => {
     expect(copy.device.fixes.tryAgain).toBe('Try again');
     expect(copy.device.fixes.useProcessor).toBe('Use processor anyway');
 
-    const g = copy.groups;
-    expect(g.checkHeading(2)).toBe('Group 2: check the watermark');
-    expect(g.checkAllHeading(2)).toBe('Group 2: check all photos');
-    expect(g.label(3)).toBe('Group 3');
-    expect(g.noGroup).toBe('No group yet');
-    expect(g.notInGroup).toBe('Not in a group yet');
-    expect(
-      g.line(
-        [
-          { number: 1, photos: 140 },
-          { number: 2, photos: 52 },
-        ],
-        38,
-      ),
-    ).toBe('Group 1: 140 photos. Group 2: 52 photos. 38 photos have no group yet.');
-    expect(g.line([{ number: 1, photos: 1 }], 1)).toBe('Group 1: 1 photo. 1 photo has no group yet.');
-    expect(g.line([{ number: 1, photos: 140 }], 0)).toBe('Group 1: 140 photos.');
-    expect(g.line([{ number: 1, photos: 5 }], 0, 1)).toBe('Group 1: 5 photos. 1 photo could not be opened.');
-    expect(g.line([{ number: 1, photos: 5 }], 3, 2)).toBe(
-      'Group 1: 5 photos. 3 photos have no group yet. 2 photos could not be opened.',
-    );
-    expect(g.findNext(38)).toBe('Find the next watermark in these 38');
-    expect(g.findNext(1)).toBe('Find the next watermark in this photo');
-    expect(g.useSaved).toBe('Use a saved watermark...');
-    expect(g.leaveOut).toBe('Leave them out');
-    expect(g.confirmLeftovers(38, 192)).toBe(
-      '38 photos have no group yet. Remove from the 192 photos in groups and leave the 38 out?',
-    );
-    expect(g.confirmLeftovers(1, 192)).toBe(
-      '1 photo has no group yet. Remove from the 192 photos in groups and leave it out?',
-    );
-    expect(g.confirmLeftovers(2, 1)).toBe(
-      '2 photos have no group yet. Remove from the 1 photo in groups and leave the 2 out?',
-    );
-    expect(g.confirmRemove).toBe('Remove');
-    expect(g.nextFailed).toBe('The next watermark could not be looked for.');
-
-    const w = copy.checkWatermark;
-    expect(w.notFoundHere).toBe('The watermark was not found on this photo.');
-    expect(w.unsureHere).toBe('Not sure the watermark is here on this photo.');
-    expect(w.placing).toBe('Finding the watermark on this photo...');
-    expect(w.placeFailed).toBe('The watermark area could not be shown on this photo.');
-
-    expect(copy.saved.useFailed).toBe('The saved watermark could not be used.');
-
     expect(copy.done.groupName(2)).toBe('Name for the saved watermark of group 2');
     expect(copy.done.groupDefault('Watermark from 2026-11-26', 2)).toBe('Watermark from 2026-11-26 (group 2)');
     expect(copy.done.editedName('Studio')).toBe('Studio (edited)');
@@ -242,9 +183,10 @@ describe('copy', () => {
   });
 
   it('countsReadNaturally', () => {
-    expect(copy.checkAll.removeFrom(1)).toBe('Remove watermark from 1 photo');
-    expect(copy.checkAll.summary(120, 120, 0)).toBe('Found in 120 of 120 photos.');
-    expect(copy.checkAll.summary(0, 1, 1)).toBe('Found in 0 of 1 photo. 1 needs a look.');
+    expect(copy.choose.clean(1)).toBe('Clean 1 photo');
+    expect(copy.board.lookFound(1)).toBe('1 photo added to this group.');
+    expect(copy.board.lookFound(0)).toBe('No more photos found.');
+    expect(copy.board.stillLooking(1)).toBe('1 photo is still being looked at.');
   });
 });
 

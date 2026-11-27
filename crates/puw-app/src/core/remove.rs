@@ -1,5 +1,5 @@
-//! Preview on one photo, step 4 (removing the watermark from every ticked photo) and the
-//! before/after images. The locking rules of [`AppCore`] (see `core.rs`) apply here too.
+//! Preview on one photo, the cleaning run (removing the watermark from every picked photo) and
+//! the before/after images. The locking rules of [`AppCore`] (see `core.rs`) apply here too.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use puw_core::mask::{self, Mask};
 use puw_core::{Engine, Error, ModelKind, Progress, load, remove_one};
 use serde::Serialize;
 
-use super::{AppCore, AreaStatus, lock, no_photo, not_found};
+use super::{AppCore, lock, no_photo, not_found};
 use crate::images::{self, jpeg};
 use crate::jobs::{Events, Job, LoadPurpose, ProgressEvent};
 use crate::output::{output_dirs, remove_stale_partials};
@@ -55,17 +55,7 @@ pub struct Failed {
 pub struct RemoveReport {
     pub done: Vec<Done>,
     pub failed: Vec<Failed>,
-    /// The photos with no group when the run started, in list order. They are not touched.
-    pub left_out: Vec<LeftOut>,
     pub cancelled: bool,
-}
-
-/// A photo that belongs to no group, so the run leaves it alone.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LeftOut {
-    pub id: PhotoId,
-    pub name: String,
 }
 
 /// One photo of a run, as it was when the run started.
@@ -116,15 +106,15 @@ impl AppCore {
         }
     }
 
-    /// Tries the removal on photo `id` with its draft (or, without one, its current area):
-    /// loads the remover if needed ([`ProgressEvent::LoadingModels`] with
-    /// [`LoadPurpose::Remover`]), then works on the edit image at [`PREVIEW_LONG_SIDE`]
+    /// Tries the removal on photo `id` with its draft (the area the editor sent, see
+    /// [`AppCore::put_draft`]): loads the remover if needed ([`ProgressEvent::LoadingModels`]
+    /// with [`LoadPurpose::Remover`]), then works on the edit image at [`PREVIEW_LONG_SIDE`]
     /// ([`ProgressEvent::Preview`]). The result is kept at edit size for
-    /// [`AppCore::preview_image`]. Fails with [`AppError::NothingToRemove`] when the area is
-    /// empty.
+    /// [`AppCore::preview_image`]. Fails with [`AppError::NothingToRemove`] when there is no
+    /// draft or it is empty.
     pub fn preview(&self, id: PhotoId, ev: Events) -> Result<()> {
         let job = self.jobs.start()?;
-        let (path, (w, h), draft, current) = {
+        let (path, (w, h), draft) = {
             let s = self.session();
             let entry = s.photos.get(id).ok_or_else(|| no_photo(id))?;
             let draft = s.data.get(&id).and_then(|d| d.draft.clone());
@@ -132,16 +122,14 @@ impl AppCore {
                 entry.path.clone(),
                 (entry.info.width, entry.info.height),
                 draft,
-                s.area(id),
             )
         };
         let (ew, eh) = images::edit_size(w, h);
-        let area = match (draft, current) {
-            (Some(d), _) => Mask::from_raw(d.w, d.h, d.bytes)
+        let area = match draft {
+            Some(d) => Mask::from_raw(d.w, d.h, d.bytes)
                 .map(|m| mask::binarize(&m))
                 .unwrap_or_else(|| Mask::new(ew, eh)),
-            (None, Some(a)) => a.resized(ew, eh),
-            (None, None) => Mask::new(ew, eh),
+            None => Mask::new(ew, eh),
         };
         if mask::is_empty(&area) {
             return Err(AppError::NothingToRemove);
@@ -191,16 +179,12 @@ impl AppCore {
         }
     }
 
-    /// Whether the results of the ticked photos can be saved: each output folder is created
+    /// Whether the results of the picked photos can be saved: each output folder is created
     /// when missing and written to once.
     pub fn check_output(&self) -> Result<OutputCheck> {
         let paths: Vec<PathBuf> = {
             let s = self.session();
-            s.states()
-                .iter()
-                .filter(|st| st.is_to_remove())
-                .filter_map(|st| s.photos.get(st.id).map(|e| e.path.clone()))
-                .collect()
+            s.board.picked_paths(&s.photos)
         };
         Ok(match output_dirs(&paths, &self.output_rule()) {
             Ok(_) => OutputCheck {
@@ -217,121 +201,10 @@ impl AppCore {
         })
     }
 
-    /// Removes the watermark from every member of every group (each with its own area), one
-    /// photo at a time, in list order, and saves the results in the output folders (the originals are never written).
-    ///
-    /// The photos and their areas are taken when the run starts; changes made in step 3 while
-    /// it runs count from the next run on. A photo an earlier run finished with the same area,
-    /// the same output folder rule and the same detail setting (and whose result is still
-    /// there) is not done again: it is listed in
-    /// [`RemoveReport::done`] with that result, so starting again after a stop or a failure
-    /// only works on the unfinished photos. Refuses with [`AppError::NotReady`] while
-    /// [`AppCore::removal_blockers`] is not empty, with [`AppError::NothingToRemove`] when no
-    /// photo is ticked, and with [`AppError::NoWritableOutput`] when an output folder cannot be
-    /// written, in each case before any photo is read. Then deletes the half-written files
-    /// other processes left in the output folders, loads the remover if needed and works
-    /// through the photos ([`ProgressEvent::Removing`]: one event when a photo starts, its
-    /// progress, and one when it is finished).
-    ///
-    /// [`RemoveReport::left_out`] lists the photos with no group (they are not touched), and
-    /// [`RemoveReport::failed`] starts with the photos already known to be unreadable.
-    ///
-    /// A photo that fails (moved, deleted, damaged, or the remover failed on it) is listed in
-    /// [`RemoveReport::failed`] and the run goes on. Cancelling discards the photo being worked
-    /// on and keeps the finished ones (`cancelled: true`). When a model moves from the graphics
-    /// card to the processor (in this run, or unannounced before it),
-    /// [`ProgressEvent::FellBackToProcessor`] is sent once, with the error text.
-    pub fn remove(&self, ev: Events) -> Result<RemoveReport> {
-        let job = self.jobs.start()?;
-        let rule = self.output_rule();
-        let detail = self.settings().detail;
-        let (blocked, todo, finished, left_out, unreadable) = {
-            let s = self.session();
-            let states = s.states();
-            let mut finished = Vec::new();
-            let todo: Vec<Todo> = states
-                .iter()
-                .filter(|st| st.is_to_remove())
-                .filter_map(|st| {
-                    let e = s.photos.get(st.id)?;
-                    let area = s.area(st.id)?;
-                    if let Some(d) = s.data.get(&st.id)
-                        && let (Some(out), Some(made)) = (&d.result, &d.result_made)
-                        && made.same(&area, &rule, detail)
-                        && out.is_file()
-                    {
-                        finished.push(Done {
-                            id: st.id,
-                            output: out.to_string_lossy().into_owned(),
-                        });
-                        return None;
-                    }
-                    Some(Todo {
-                        id: st.id,
-                        path: e.path.clone(),
-                        name: e.info.name.clone(),
-                        area,
-                    })
-                })
-                .collect();
-            let open = s.matching_open();
-            let named = |id: PhotoId| {
-                s.photos
-                    .get(id)
-                    .map(|e| e.info.name.clone())
-                    .unwrap_or_default()
-            };
-            let left_out: Vec<LeftOut> = states
-                .iter()
-                .filter(|st| st.status != AreaStatus::Unreadable && !st.member)
-                .map(|st| LeftOut {
-                    id: st.id,
-                    name: named(st.id),
-                })
-                .collect();
-            let unreadable: Vec<Failed> = s
-                .photos
-                .infos()
-                .into_iter()
-                .filter_map(|i| {
-                    Some(Failed {
-                        id: i.id,
-                        name: i.name,
-                        reason: i.problem?.message(),
-                    })
-                })
-                .collect();
-            (
-                states.iter().any(|st| st.blocks_removal(open)),
-                todo,
-                finished,
-                left_out,
-                unreadable,
-            )
-        };
-        if blocked {
-            return Err(AppError::NotReady);
-        }
-        if todo.is_empty() && finished.is_empty() {
-            return Err(AppError::NothingToRemove);
-        }
-        let report = RemoveReport {
-            done: finished,
-            failed: unreadable,
-            left_out,
-            cancelled: false,
-        };
-        if todo.is_empty() {
-            return Ok(report);
-        }
-        self.work_through(&job, ev, &rule, detail, todo, report)
-    }
-
     /// The photos of a run after the checks: makes sure the output folders can be written
     /// (`NoWritableOutput` before any photo is read), deletes the half-written files other
     /// processes left there, loads the remover and works through `todo` in order, adding to
-    /// `report` (which already holds the photos finished by an earlier run). Shared by
-    /// [`AppCore::remove`] and [`AppCore::clean`].
+    /// `report` (which already holds the photos finished by an earlier run).
     fn work_through(
         &self,
         job: &Job,
@@ -456,20 +329,27 @@ impl AppCore {
     /// photo's spot, at the photo's native size and clipped to it (a drawing partly outside
     /// the photo is cleaned where it lies on it).
     ///
-    /// Output, progress, stopping, the processor fallback and re-runs are those of
-    /// [`AppCore::remove`]; a photo whose earlier result was made from an equal area (by
-    /// value: the warped native area, which also fixes the photo's size), the same output rule
-    /// and the same detail is not cleaned again, and is listed in [`RemoveReport::done`] with
-    /// that result. Changing a group's shape or one photo's spot makes exactly the photos it
-    /// touches run again.
+    /// The areas are taken when the run starts; changes made on the board while it runs count
+    /// from the next run on. Progress is [`ProgressEvent::Removing`] (one event when a photo
+    /// starts, its progress, and one when it is finished). A photo whose earlier result was
+    /// made from an equal area (by value: the warped native area, which also fixes the photo's
+    /// size), the same output rule and the same detail (and whose result is still there) is not
+    /// cleaned again, and is listed in [`RemoveReport::done`] with that result, so starting
+    /// again after a stop or a failure only works on the unfinished photos. Changing a group's
+    /// shape or one photo's spot makes exactly the photos it touches run again.
     ///
     /// It is a job: [`AppError::FindingRuns`] while finding runs. [`AppError::NotReady`]
     /// while a member has a "?" or a group with photos has no drawing,
     /// [`AppError::NothingToRemove`] when nothing is picked, [`AppError::NoWritableOutput`]
-    /// when an output folder cannot be written, each before any photo is read.
-    /// [`RemoveReport::left_out`] is empty, and [`RemoveReport::failed`] lists only photos
-    /// that failed during this run (photos that are not picked, in no group or unreadable
-    /// from the start are not failures).
+    /// when an output folder cannot be written, each before any photo is read. Then it deletes
+    /// the half-written files other processes left in the output folders, loads the remover if
+    /// needed and works through the photos. A photo that fails (moved, deleted, damaged, or
+    /// the remover failed on it) is listed in [`RemoveReport::failed`] and the run goes on;
+    /// photos that are not picked, in no group or unreadable from the start are not failures.
+    /// Cancelling discards the photo being worked on and keeps the finished ones
+    /// (`cancelled: true`). When a model moves from the graphics card to the processor (in this
+    /// run, or unannounced before it), [`ProgressEvent::FellBackToProcessor`] is sent once,
+    /// with the error text.
     pub fn clean(&self, ev: Events) -> Result<RemoveReport> {
         let job = self.jobs.start()?;
         let rule = self.output_rule();
@@ -578,13 +458,12 @@ mod tests {
                 output: "/a/b.jpg".into(),
             }],
             failed: vec![],
-            left_out: vec![],
             cancelled: false,
         };
         let json = serde_json::to_string(&r).unwrap();
         assert_eq!(
             json,
-            r#"{"done":[{"id":1,"output":"/a/b.jpg"}],"failed":[],"leftOut":[],"cancelled":false}"#
+            r#"{"done":[{"id":1,"output":"/a/b.jpg"}],"failed":[],"cancelled":false}"#
         );
     }
 }

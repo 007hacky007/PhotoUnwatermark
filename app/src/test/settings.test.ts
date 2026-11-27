@@ -245,11 +245,8 @@ describe('Settings', () => {
 
   it('linksToSavedAndAbout', async () => {
     const { wizard } = await openSettings();
-    wizard.savedMode = 'choose';
     await fireEvent.click(screen.getByRole('button', { name: copy.settings.savedWatermarks }));
     expect(wizard.screen).toBe('saved');
-    // From Settings the saved watermarks are only managed.
-    expect(wizard.savedMode).toBe('manage');
     wizard.back();
     await fireEvent.click(screen.getByRole('button', { name: copy.settings.about }));
     expect(wizard.screen).toBe('about');

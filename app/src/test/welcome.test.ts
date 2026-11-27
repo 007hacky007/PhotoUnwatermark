@@ -7,7 +7,6 @@ vi.mock('../lib/api', () => ({
   downloadModels: vi.fn(),
   cancelJob: vi.fn(),
   listPhotos: vi.fn(async () => []),
-  suggestSaved: vi.fn(async () => null),
   onDragDrop: vi.fn(async () => () => {}),
   imageUrl: vi.fn(),
 }));

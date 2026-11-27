@@ -372,16 +372,16 @@ impl Run<'_> {
         if numbers.is_empty() || self.remaining().is_empty() {
             return Ok(());
         }
-        let (ids, paths): (Vec<PhotoId>, Vec<PathBuf>) = self.core.held(|s| {
+        let paths: Vec<PathBuf> = self.core.held(|s| {
             s.photos
                 .infos()
                 .into_iter()
                 .zip(s.photos.paths())
                 .filter(|(i, _)| i.problem.is_none())
-                .map(|(i, p)| (i.id, p))
-                .unzip()
+                .map(|(_, p)| p)
+                .collect()
         });
-        let layers = self.core.read_layers(self.job, self.ev, &ids, &paths)?;
+        let layers = self.core.read_layers(self.job, self.ev, &paths)?;
         for n in numbers {
             self.job.check()?;
             let todo = self.remaining();
@@ -581,9 +581,8 @@ impl Run<'_> {
                         return Ok(());
                     }
                     let profile = guesser.ready()?;
-                    let (ids, paths): (Vec<PhotoId>, Vec<PathBuf>) =
-                        todo.iter().map(|t| (t.0, t.1.clone())).unzip();
-                    let layers = self.core.read_layers(self.job, self.ev, &ids, &paths)?;
+                    let paths: Vec<PathBuf> = todo.iter().map(|t| t.1.clone()).collect();
+                    let layers = self.core.read_layers(self.job, self.ev, &paths)?;
                     report.rounds += 1;
                     let sizes: Vec<(PhotoId, (u32, u32))> =
                         todo.iter().map(|t| (t.0, t.2)).collect();
@@ -822,8 +821,8 @@ impl AppCore {
             }
             (todo, read, s.board.current)
         });
-        let (ids, paths): (Vec<PhotoId>, Vec<PathBuf>) = read.into_iter().unzip();
-        let layers = self.read_layers(&job, ev, &ids, &paths)?;
+        let paths: Vec<PathBuf> = read.into_iter().map(|r| r.1).collect();
+        let layers = self.read_layers(&job, ev, &paths)?;
         let prior = PositionPrior::new(&learned.template, &layers);
         // The photos asked about are matched whoever placed them: from now on only a move of
         // the person's makes one theirs again, and that move wins.

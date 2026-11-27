@@ -82,14 +82,13 @@ function stepFour(platform = 'windows'): Wizard {
   m.appStatus.mockResolvedValue(status(platform));
   const wizard = createWizard();
   wizard.go('add');
-  wizard.go('check');
-  wizard.go('checkAll');
+  wizard.go('choose');
   wizard.go('remove');
   render(Remove, { wizard });
   return wizard;
 }
 
-const report = (r: Partial<RemoveReport> = {}): RemoveReport => ({ done: [], failed: [], leftOut: [], cancelled: false, ...r });
+const report = (r: Partial<RemoveReport> = {}): RemoveReport => ({ done: [], failed: [], cancelled: false, ...r });
 /** A group with `photos` photos (two by default) that can be saved unless said otherwise. */
 const info = (number: number, g: Omit<Partial<BoardGroup>, 'photos'> & { photos?: number } = {}): BoardGroup => {
   const { photos = 2, ...rest } = g;
@@ -109,8 +108,7 @@ function wizardWith(r: RemoveReport): Wizard {
 function stepFive(r: RemoveReport): Wizard {
   const wizard = createWizard();
   wizard.go('add');
-  wizard.go('check');
-  wizard.go('checkAll');
+  wizard.go('choose');
   wizard.go('remove');
   wizard.report = r;
   wizard.go('done');
@@ -187,7 +185,7 @@ describe('Remove', () => {
     expect(m.clean).not.toHaveBeenCalled();
     expect(m.onCloseRequested).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole('button', { name: copy.common.back }));
-    expect(wizard.screen).toBe('checkAll');
+    expect(wizard.screen).toBe('choose');
   });
 
   it('removeRunsClean', async () => {
@@ -483,7 +481,7 @@ describe('Remove', () => {
     expect(await screen.findByText('Open or untick the photos with a ? first.')).toBeTruthy();
     expect(wizard.busy).toBe(false);
     await fireEvent.click(screen.getByRole('button', { name: copy.common.back }));
-    expect(wizard.screen).toBe('checkAll');
+    expect(wizard.screen).toBe('choose');
   });
 
   it('quitDialogIsPlainText', async () => {
@@ -639,11 +637,9 @@ describe('Done', () => {
   });
 
   it('noLeftOutList', async () => {
-    stepFive(report({ done: [done(1)], leftOut: [{ id: 5, name: 'a.jpg' }, { id: 6, name: 'b.jpg' }] }));
+    stepFive(report({ done: [done(1)] }));
     await screen.findByDisplayValue('Watermark from 2026-11-25');
     expect(screen.queryByText(/Left out/)).toBeNull();
-    expect(screen.queryByText('a.jpg')).toBeNull();
-    expect(screen.queryByText('b.jpg')).toBeNull();
   });
 
   it('doneRowsFromTheBoard', async () => {
@@ -730,11 +726,6 @@ describe('Done', () => {
   it('newSetClearsGroups', async () => {
     m.boardState.mockResolvedValue(state(info(1), info(2)));
     const wizard = stepFive(report({ done: [done(1)] }));
-    wizard.startDraft({ sample: [1], representative: 1 }, [1]);
-    wizard.confirmDraft();
-    wizard.startDraft({ sample: [2], representative: 2 }, [2]);
-    wizard.confirmDraft();
-    expect(wizard.groups).toBe(2);
     await screen.findByLabelText(copy.done.groupName(2));
     await fireEvent.click(screen.getAllByRole('button', { name: copy.done.saveWatermark })[0]);
     await screen.findByText(copy.done.savedGroup(1));
@@ -742,19 +733,14 @@ describe('Done', () => {
     await fireEvent.click(screen.getByRole('button', { name: copy.done.startNewSet }));
     await waitFor(() => expect(wizard.screen).toBe('add'));
     expect(wizard.savedGroups).toEqual([]);
-    expect(wizard.groups).toBe(0);
   });
 
   it('newSetClearsAndGoesToAdd', async () => {
     const wizard = stepFive(report({ done: [done(1)] }));
-    wizard.startDraft({ sample: [1], representative: 1 }, [1]);
-    wizard.confirmDraft();
     await fireEvent.click(screen.getByRole('button', { name: 'Start a new set' }));
     await waitFor(() => expect(wizard.screen).toBe('add'));
     expect(m.clearPhotos).toHaveBeenCalledTimes(1);
     expect(wizard.report).toBeNull();
-    expect(wizard.drawing).toBeNull();
-    expect(wizard.groups).toBe(0);
     expect(wizard.canGoBack).toBe(false);
   });
 
@@ -793,7 +779,6 @@ describe('Done', () => {
       report({
         done: [done(1), done(2)],
         failed: [{ id: 3, name: 'x.jpg', reason: 'The photo could not be read.' }],
-        leftOut: [{ id: 7, name: 'z.jpg' }],
         cancelled: true,
       }),
     );

@@ -681,9 +681,17 @@ fn board_image_shows_the_drawing() {
     let plain = image::load_from_memory(&f.core.board_image(ids[5]).unwrap())
         .unwrap()
         .to_rgb8();
-    let grid = image::load_from_memory(&f.core.grid_image(ids[1]).unwrap())
-        .unwrap()
-        .to_rgb8();
+    // The plain picture of photo 1: its thumbnail, as the board encodes it.
+    let grid = image::load_from_memory(&jpeg(
+        &puw_app::images::thumbnail(
+            &common::synth("fixed").join("marked").join("01.png"),
+            puw_app::images::GRID_LONG_SIDE,
+        )
+        .unwrap(),
+        85,
+    ))
+    .unwrap()
+    .to_rgb8();
     assert_eq!(drawn.dimensions(), plain.dimensions());
     assert_eq!(drawn.width().max(drawn.height()), 480);
     // The shape's bounds on the grid picture.
@@ -714,10 +722,7 @@ fn board_image_shows_the_drawing() {
         f.core.move_photos(&ids[1..2], MoveTo::Group(n)).unwrap();
         p
     };
-    assert_eq!(
-        plain_same, grid,
-        "a photo in no group is the plain grid picture"
-    );
+    assert_eq!(plain_same, grid, "a photo in no group is its plain picture");
     let inside = mean_diff(&drawn, &plain_same, x0, y0, x1, y1);
     assert!(inside > 20.0, "inside the shape: {inside}");
     let (w, h) = drawn.dimensions();
