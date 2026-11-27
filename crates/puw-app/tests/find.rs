@@ -499,11 +499,11 @@ fn blend_ring(img: &mut RgbImage, truth: &mut GrayImage, at: (u32, u32)) {
     }
 }
 
-#[test]
-fn pieces_apart_join_unsure() {
-    let f = fixture(None);
-    let dir = tempfile::tempdir().unwrap();
-    let (marked, mask) = (dir.path().join("marked"), dir.path().join("mask"));
+/// Adds two photos to `core` (written into `dir`): `fixed/00` with the ring blended at (60, 60),
+/// whose truth is the text and the ring, and `fixed/01` with the ring at (880, 560), so the
+/// drawing's pieces do not match there together. Returns their ids.
+fn pieces_apart_pair(core: &AppCore, dir: &Path) -> Vec<u32> {
+    let (marked, mask) = (dir.join("marked"), dir.join("mask"));
     std::fs::create_dir_all(&marked).unwrap();
     std::fs::create_dir_all(&mask).unwrap();
     let open = |n: &str| {
@@ -511,25 +511,28 @@ fn pieces_apart_join_unsure() {
             .unwrap()
             .to_rgb8()
     };
-    // The frame: the text with the ring at (60, 60), and a drawing of both.
     let mut frame = open("00");
     let mut drawing = synth_truth("fixed", "00");
     blend_ring(&mut frame, &mut drawing, (60, 60));
     frame.save(marked.join("a.png")).unwrap();
     drawing.save(mask.join("a.png")).unwrap();
-    // The other photo: the ring elsewhere, so the pieces do not match together.
     let mut other = open("01");
     let mut none = GrayImage::new(other.width(), other.height());
     blend_ring(&mut other, &mut none, (880, 560));
     other.save(marked.join("b.png")).unwrap();
-    let ids: Vec<u32> = f
-        .core
-        .add_paths(&[marked.join("a.png"), marked.join("b.png")])
+    core.add_paths(&[marked.join("a.png"), marked.join("b.png")])
         .unwrap()
         .added
         .iter()
         .map(|p| p.id)
-        .collect();
+        .collect()
+}
+
+#[test]
+fn pieces_apart_join_unsure() {
+    let f = fixture(None);
+    let dir = tempfile::tempdir().unwrap();
+    let ids = pieces_apart_pair(&f.core, dir.path());
     find(&f.core);
     assert_counts(&f.core);
     let b = f.core.board();
@@ -539,6 +542,38 @@ fn pieces_apart_join_unsure() {
     assert!(p.unsure && !p.likely, "{p:?}");
     assert!(near(&p.spot, &Spot::IDENTITY, 3.0), "{:?}", p.spot);
     assert!((p.spot.a - 1.0).abs() < 0.01 && (p.spot.e - 1.0).abs() < 0.01);
+}
+
+#[test]
+fn unconfirmed_frame_is_unsure() {
+    // A drawing whose only join is a "?": nothing confirmed it, so its frame photo is a "?" too.
+    let f = fixture(None);
+    let dir = tempfile::tempdir().unwrap();
+    let ids = pieces_apart_pair(&f.core, dir.path());
+    find(&f.core);
+    let b = f.core.board();
+    let g = group_of(&b, ids[0]).unwrap();
+    assert_eq!(photos_of(&b, g), sorted(ids.clone()));
+    let frame = board_photo(&b, ids[0]).unwrap();
+    assert!(frame.unsure && !frame.likely, "{frame:?}");
+    assert!(near(&frame.spot, &Spot::IDENTITY, 1e-6));
+    assert_eq!(b.unsure, 2);
+    // Settled like any "?", and finding leaves it so.
+    f.core.show_photo(ids[0]).unwrap();
+    assert!(!board_photo(&f.core.board(), ids[0]).unwrap().unsure);
+    assert_eq!(f.core.board().unsure, 1);
+    assert_counts(&f.core);
+
+    // A drawing that other photos joined as Found: its frame photo has no "?".
+    let f = fixture(None);
+    let dir = tempfile::tempdir().unwrap();
+    let m = mixed_set(&f.core, dir.path());
+    let (_, calls) = find(&f.core);
+    let b = f.core.board();
+    let frame = calls[0];
+    assert!(m.fixed.contains(&frame));
+    let p = board_photo(&b, frame).unwrap();
+    assert!(!p.unsure && !p.likely, "{p:?}");
 }
 
 #[test]
@@ -752,6 +787,13 @@ fn real_guesses_find_the_fixed_group() {
     // group is a "?", or the frame of a drawing made from its own guess that every other
     // photo joined with a "?".
     assert_eq!(plain_sure_beside_others(&b, &m.plain), None, "{b:?}");
+    // A plain photo in a group, the frame of a drawing made from its own guess included, has
+    // a "?": nothing it holds is found surely elsewhere.
+    for &id in &m.plain {
+        if let Some(p) = board_photo(&b, id) {
+            assert!(p.unsure, "plain photo {id}: {p:?}");
+        }
+    }
 }
 
 /// Per profile: the share of watermarked photos in the right group (the group holding most of
@@ -796,8 +838,15 @@ fn profile_recall_on_the_mixed_set() {
         // synthetic sets share 8 scenes), so only printed.
         let plain_sure = plain_sure_beside_others(&b, &m.plain);
         eprintln!("{label}: plain photo sure beside others: {plain_sure:?}");
+        let plain_marks: Vec<(u32, bool)> = m
+            .plain
+            .iter()
+            .filter_map(|&id| board_photo(&b, id).map(|p| (id, p.unsure)))
+            .collect();
+        eprintln!("{label}: plain photos in a group (id, \"?\"): {plain_marks:?}");
         if label == "full" {
             assert_eq!(plain_sure, None, "{b:?}");
+            assert!(plain_marks.iter().all(|p| p.1), "{plain_marks:?}");
         }
         let (t_in, l_in) = (right(&text), right(&m.logos));
         let plain_out = m

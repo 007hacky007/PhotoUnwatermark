@@ -552,18 +552,28 @@ impl Board {
         self.groups.iter().any(|g| g.number == n) && !self.closed.contains(&n)
     }
 
-    /// Makes group `n`'s one photo, its frame photo `id`, a "?" (a one-photo group from a guess
-    /// found nowhere else), unless the person placed it or another photo joined.
-    pub fn ask_about_lone_frame(&mut self, n: u32, id: PhotoId) {
-        let alone = self.members.iter().all(|(&i, m)| m.group != n || i == id);
-        if !alone || self.owned.contains(&id) {
-            return;
+    /// Settles the "?" of group `n`'s frame photo `id` once its matching pass ended: the frame
+    /// of a drawing finding made from its own guess stays a "?" unless another photo joined it
+    /// as Found or as a yellow check (photos the person placed do not count). A frame photo the
+    /// person moved or settled is left as it is. True when its mark changed.
+    pub fn settle_frame(&mut self, n: u32, id: PhotoId) -> bool {
+        if self.owned.contains(&id) {
+            return false;
         }
-        if let Some(m) = self.members.get_mut(&id).filter(|m| m.group == n) {
-            m.unsure = true;
-            m.likely = false;
-            self.bump();
+        let confirmed = self
+            .members
+            .iter()
+            .any(|(&i, m)| i != id && m.group == n && !m.unsure && !self.owned.contains(&i));
+        let Some(m) = self.members.get_mut(&id).filter(|m| m.group == n) else {
+            return false;
+        };
+        if m.unsure != confirmed && !m.likely {
+            return false;
         }
+        m.unsure = !confirmed;
+        m.likely = false;
+        self.bump();
+        true
     }
 
     /// A new group made by finding (not an action of the person: no undo step), the current

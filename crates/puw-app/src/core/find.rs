@@ -341,6 +341,19 @@ impl Run<'_> {
         Ok(joined.into_inner())
     }
 
+    /// Once group `n`'s matching pass ended: its frame photo keeps its "?" unless another photo
+    /// joined it as Found or a yellow check ([`crate::board::Board::settle_frame`]). Groups with
+    /// no frame photo (saved watermarks) and frame photos the person placed are left alone.
+    fn settle_frame(&self, n: u32) {
+        let changed = self.core.held(|s| {
+            let frame = s.board.group(n).ok().and_then(|g| g.frame.photo.clone());
+            frame.is_some_and(|(id, _)| s.board.settle_frame(n, id))
+        });
+        if changed {
+            self.emit(false);
+        }
+    }
+
     /// Learns group `n`'s drawing when it has none yet (see [`AppCore::learned_of`]).
     fn learned(&self, n: u32) -> Result<Option<Learned>> {
         self.core.learned_of(self.job, n)
@@ -386,6 +399,9 @@ impl Run<'_> {
                 &todo,
                 &HashMap::new(),
             )?;
+            // A group finding made before (stopped during its pass) is settled as in a round; a
+            // group the person made has their frame photo, which is left alone.
+            self.settle_frame(n);
         }
         Ok(())
     }
@@ -497,7 +513,9 @@ impl Run<'_> {
     }
 
     /// A drawing makes a group with its photo as the frame (sending an event at once), then
-    /// takes the photos it is found on. `None` when the person took the photo meanwhile.
+    /// takes the photos it is found on. The frame photo is a "?" from the start; it is settled
+    /// when the pass ends ([`Run::settle_frame`]). `None` when the person took the photo
+    /// meanwhile.
     fn group_from(&self, d: &Drawing) -> Result<Option<u32>> {
         let learned = Learned {
             on: Some(d.id),
@@ -516,7 +534,7 @@ impl Run<'_> {
             let n = s.board.add_found_group(frame, shape, None, learned.clone());
             let joined = s
                 .board
-                .join_found(&s.photos, d.id, n, Spot::IDENTITY, 1.0, JoinAs::Found);
+                .join_found(&s.photos, d.id, n, Spot::IDENTITY, 1.0, JoinAs::Ask);
             joined.ok().map(|_| n)
         });
         let Some(n) = made else {
@@ -529,17 +547,14 @@ impl Run<'_> {
             .filter(|t| t.0 != d.id)
             .collect();
         let prior = PositionPrior::new(&d.template, &d.layers);
-        let joined = self.pass(
+        self.pass(
             &JoinTo::Group(n),
             &learned,
             prior.as_ref(),
             &todo,
             &HashMap::new(),
         )?;
-        if joined == 0 {
-            self.core.held(|s| s.board.ask_about_lone_frame(n, d.id));
-            self.emit(false);
-        }
+        self.settle_frame(n);
         Ok(Some(n))
     }
 
