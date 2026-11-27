@@ -8,9 +8,10 @@
   // (arrow buttons, or Left and Right), the photos that could not be finished, and the ways on:
   // open the folder, save the watermark for the next set, start a new set.
   import { onMount } from 'svelte';
-  import { clearPhotos, defaultWatermarkName, groupsState, imageUrl, revealItemInDir, saveWatermark } from '../lib/api';
+  import { boardState, clearPhotos, defaultWatermarkName, imageUrl, revealItemInDir, saveGroup } from '../lib/api';
   import BeforeAfter from '../lib/components/BeforeAfter.svelte';
   import { copy } from '../lib/copy';
+  import { finding, stopFinding } from '../lib/finding.svelte';
   import type { RemoveReport, UserError } from '../lib/types';
   import type { Wizard } from '../lib/wizard.svelte';
 
@@ -64,10 +65,10 @@
   async function loadRows() {
     const base = await defaultWatermarkName().catch(() => '');
     try {
-      const { groups } = await groupsState();
+      const { groups } = await boardState();
       several = groups.length > 1;
       rows = groups
-        .filter((g) => g.canSave && g.photos > 0)
+        .filter((g) => g.canSave && g.photos.length > 0)
         .map((g) => ({
           group: g.number,
           name:
@@ -123,7 +124,7 @@
     }
     update(row.group, { error: null, saving: true });
     try {
-      await saveWatermark(row.group, chosen);
+      await saveGroup(row.group, chosen);
       if (!wizard.savedGroups.includes(row.group)) wizard.savedGroups = [...wizard.savedGroups, row.group];
       update(row.group, { saving: false });
     } catch (err) {
@@ -135,6 +136,7 @@
     error = null;
     starting = true;
     try {
+      if (finding.running) await stopFinding();
       await clearPhotos();
     } catch (e) {
       error = message(e, c.newSetFailed);
@@ -187,17 +189,6 @@
       <ul>
         {#each report.failed as f (f.id)}
           <li>{c.failedItem(f.name, f.reason)}</li>
-        {/each}
-      </ul>
-    </div>
-  {/if}
-
-  {#if report.leftOut.length > 0}
-    <div class="failed">
-      <p>{c.leftOut(report.leftOut.length)}</p>
-      <ul>
-        {#each report.leftOut as l (l.id)}
-          <li>{l.name}</li>
         {/each}
       </ul>
     </div>

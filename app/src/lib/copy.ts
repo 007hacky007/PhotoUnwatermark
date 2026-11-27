@@ -87,9 +87,6 @@ export const copy = {
     loadFailed: 'The saved watermarks could not be read.',
     renameFailed: 'The saved watermark could not be renamed.',
     deleteFailed: 'The saved watermark could not be deleted.',
-    /** Starts the next group from a saved watermark. */
-    useForThese: 'Use for these photos',
-    useOne: (name: string) => `Use ${name} for these photos`,
     useFailed: 'The saved watermark could not be used.',
   },
   about: {
@@ -256,6 +253,8 @@ export const copy = {
     pickOne: (name: string) => `Pick ${name}`,
     notGrouped: (n: number) => `Not grouped: ${photos(n)}, not cleaned. Back to put them in a group.`,
     clean: (n: number) => `Clean ${photos(n)}`,
+    loadFailed: 'The groups could not be shown.',
+    pickFailed: 'The choice could not be saved.',
   },
   checkWatermark: {
     help: 'We found the watermark and painted it red. Use the Brush to paint over anything we missed and the Eraser to clean up anything that is not watermark.',
@@ -447,7 +446,6 @@ export const copy = {
     previousGlyph: '←',
     nextGlyph: '→',
     name: 'Name for the saved watermark',
-    leftOut: (n: number) => `Left out: ${photos(n)}`,
     groupName: (n: number) => `Name for the saved watermark of group ${n}`,
     groupDefault: (base: string, n: number) => `${base} (group ${n})`,
     editedName: (name: string) => `${name} (edited)`,

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { GroupInfo, GroupsState, ProgressEvent, RemoveReport } from '../lib/types';
+import type { BoardGroup, BoardState, ProgressEvent, RemoveReport } from '../lib/types';
 
 vi.mock('../lib/api', () => ({
   appStatus: vi.fn(),
@@ -10,11 +10,11 @@ vi.mock('../lib/api', () => ({
   checkOutput: vi.fn(),
   setOutputOverride: vi.fn(),
   chooseFolder: vi.fn(),
-  remove: vi.fn(),
+  clean: vi.fn(),
   cancelJob: vi.fn(),
-  saveWatermark: vi.fn(),
+  saveGroup: vi.fn(),
   defaultWatermarkName: vi.fn(),
-  groupsState: vi.fn(),
+  boardState: vi.fn(),
   clearPhotos: vi.fn(),
   revealItemInDir: vi.fn(),
   onCloseRequested: vi.fn(),
@@ -29,6 +29,7 @@ import { createWizard, type Wizard } from '../lib/wizard.svelte';
 import Done from '../screens/Done.svelte';
 import Remove from '../screens/Remove.svelte';
 import { assertPlainText } from './plainText';
+import { bp, group, state as boardOf } from './boardHelpers';
 
 const m = {
   appStatus: vi.mocked(api.appStatus),
@@ -36,11 +37,11 @@ const m = {
   checkOutput: vi.mocked(api.checkOutput),
   setOutputOverride: vi.mocked(api.setOutputOverride),
   chooseFolder: vi.mocked(api.chooseFolder),
-  remove: vi.mocked(api.remove),
+  clean: vi.mocked(api.clean),
   cancelJob: vi.mocked(api.cancelJob),
-  saveWatermark: vi.mocked(api.saveWatermark),
+  saveGroup: vi.mocked(api.saveGroup),
   defaultWatermarkName: vi.mocked(api.defaultWatermarkName),
-  groupsState: vi.mocked(api.groupsState),
+  boardState: vi.mocked(api.boardState),
   clearPhotos: vi.mocked(api.clearPhotos),
   revealItemInDir: vi.mocked(api.revealItemInDir),
   onCloseRequested: vi.mocked(api.onCloseRequested),
@@ -58,7 +59,7 @@ interface Job {
 
 function pendingRemove(): Job {
   const job: Job = { emit: () => {}, finish: () => {}, fail: () => {} };
-  m.remove.mockImplementation((cb) => {
+  m.clean.mockImplementation((cb) => {
     job.emit = cb;
     return new Promise<RemoveReport>((resolve, reject) => {
       job.finish = resolve;
@@ -89,21 +90,13 @@ function stepFour(platform = 'windows'): Wizard {
 }
 
 const report = (r: Partial<RemoveReport> = {}): RemoveReport => ({ done: [], failed: [], leftOut: [], cancelled: false, ...r });
-const info = (number: number, g: Partial<GroupInfo> = {}): GroupInfo => ({
-  number,
-  photos: 2,
-  savedName: null,
-  edited: false,
-  canSave: true,
-  ...g,
-});
-const state = (...groups: GroupInfo[]): GroupsState => ({
-  groups,
-  current: groups.at(-1)?.number ?? null,
-  matched: true,
-  leftovers: 0,
-  unreadable: 0,
-});
+/** A group with `photos` photos (two by default) that can be saved unless said otherwise. */
+const info = (number: number, g: Omit<Partial<BoardGroup>, 'photos'> & { photos?: number } = {}): BoardGroup => {
+  const { photos = 2, ...rest } = g;
+  const list = Array.from({ length: photos }, (_, i) => bp(number * 10 + i));
+  return group(number, list, { canSave: true, ...rest });
+};
+const state = (...groups: BoardGroup[]): BoardState => boardOf({ groups, current: groups.at(-1)?.number ?? null });
 const done = (id: number, output = `/photos/Without watermark/p${id}.jpg`) => ({ id, output });
 
 function wizardWith(r: RemoveReport): Wizard {
@@ -149,8 +142,8 @@ beforeEach(() => {
   m.revealItemInDir.mockResolvedValue();
   m.closeWindow.mockResolvedValue();
   m.defaultWatermarkName.mockResolvedValue('Watermark from 2026-11-25');
-  m.saveWatermark.mockResolvedValue('w1');
-  m.groupsState.mockResolvedValue(state(info(1)));
+  m.saveGroup.mockResolvedValue('w1');
+  m.boardState.mockResolvedValue(state(info(1)));
   m.onCloseRequested.mockImplementation(async (h) => {
     closeHandler = h;
     return unlisten as unknown as () => void;
@@ -177,9 +170,9 @@ describe('Remove', () => {
         'The app cannot save next to these photos: /cards/A, /cards/B. Choose a folder for the results.',
       ),
     ).toBeTruthy();
-    expect(m.remove).not.toHaveBeenCalled();
+    expect(m.clean).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole('button', { name: 'Choose a folder...' }));
-    await waitFor(() => expect(m.remove).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(m.clean).toHaveBeenCalledTimes(1));
     expect(m.setOutputOverride).toHaveBeenCalledWith('/Users/me/Results');
     expect(m.checkOutput).toHaveBeenCalledTimes(2);
   });
@@ -191,10 +184,17 @@ describe('Remove', () => {
     await fireEvent.click(await screen.findByRole('button', { name: copy.remove.chooseFolder }));
     await tick();
     expect(m.setOutputOverride).not.toHaveBeenCalled();
-    expect(m.remove).not.toHaveBeenCalled();
+    expect(m.clean).not.toHaveBeenCalled();
     expect(m.onCloseRequested).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole('button', { name: copy.common.back }));
     expect(wizard.screen).toBe('checkAll');
+  });
+
+  it('removeRunsClean', async () => {
+    pendingRemove();
+    stepFour();
+    await waitFor(() => expect(m.clean).toHaveBeenCalledTimes(1));
+    expect(m.clean).toHaveBeenCalledWith(expect.any(Function));
   });
 
   it('etaTexts', () => {
@@ -213,7 +213,7 @@ describe('Remove', () => {
   it('showsProgressTimeLeftAndThePhoto', async () => {
     const job = pendingRemove();
     const wizard = stepFour();
-    await waitFor(() => expect(m.remove).toHaveBeenCalled());
+    await waitFor(() => expect(m.clean).toHaveBeenCalled());
     expect(wizard.busy).toBe(true);
     job.emit({ phase: 'loadingModels', fraction: 0.4, which: 'remover' });
     expect(await screen.findByText(copy.loading.remover)).toBeTruthy();
@@ -243,7 +243,7 @@ describe('Remove', () => {
   it('brokenResultFallsBackToThumb', async () => {
     const job = pendingRemove();
     stepFour();
-    await waitFor(() => expect(m.remove).toHaveBeenCalled());
+    await waitFor(() => expect(m.clean).toHaveBeenCalled());
     job.emit(removing(0, 1, 3, 0, null));
     job.emit(removing(1, 1, 3, 1, 0));
     const img = await screen.findByAltText(copy.remove.finishedPhoto);
@@ -256,7 +256,7 @@ describe('Remove', () => {
     vi.setSystemTime(0);
     const job = pendingRemove();
     const { container } = render(Remove, { wizard: createWizard() });
-    await waitFor(() => expect(m.remove).toHaveBeenCalled());
+    await waitFor(() => expect(m.clean).toHaveBeenCalled());
     const live = () => container.querySelector('[data-testid="announce"]');
     job.emit(removing(0, 9, 1, 0, null));
     await tick();
@@ -275,7 +275,7 @@ describe('Remove', () => {
   it('stopNeedsConfirmation', async () => {
     const job = pendingRemove();
     const wizard = stepFour();
-    await waitFor(() => expect(m.remove).toHaveBeenCalled());
+    await waitFor(() => expect(m.clean).toHaveBeenCalled());
     job.emit(removing(0, 3, 1, 0.2, null));
     await fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
     const dialog = screen.getByRole('dialog', { name: 'Stop now? The photo being worked on is left unfinished.' });
@@ -301,7 +301,7 @@ describe('Remove', () => {
   it('fallbackNoticeShown', async () => {
     const job = pendingRemove();
     stepFour();
-    await waitFor(() => expect(m.remove).toHaveBeenCalled());
+    await waitFor(() => expect(m.clean).toHaveBeenCalled());
     job.emit(removing(0, 2, 1, 0, null));
     m.deviceStatus.mockResolvedValue({ state: 'cpu', reason: 'It stopped.', details: 'raw', fixes: [] });
     job.emit({ phase: 'fellBackToProcessor', reason: 'DirectML device removed 0x887A0005' });
@@ -325,7 +325,7 @@ describe('Remove', () => {
   it('fallbackNoticeNamesTheNeuralEngineOnMacs', async () => {
     const job = pendingRemove();
     stepFour('macos');
-    await waitFor(() => expect(m.remove).toHaveBeenCalled());
+    await waitFor(() => expect(m.clean).toHaveBeenCalled());
     await waitFor(() => expect(m.appStatus).toHaveBeenCalled());
     await tick();
     job.emit({ phase: 'fellBackToProcessor', reason: 'x' });
@@ -478,7 +478,7 @@ describe('Remove', () => {
   it('refusalShowsItsMessageAndBack', async () => {
     const job = pendingRemove();
     const wizard = stepFour();
-    await waitFor(() => expect(m.remove).toHaveBeenCalled());
+    await waitFor(() => expect(m.clean).toHaveBeenCalled());
     job.fail('Open or untick the photos with a ? first.');
     expect(await screen.findByText('Open or untick the photos with a ? first.')).toBeTruthy();
     expect(wizard.busy).toBe(false);
@@ -500,7 +500,7 @@ describe('Remove', () => {
   it('noBannedWordsRendered', async () => {
     const job = pendingRemove();
     stepFour();
-    await waitFor(() => expect(m.remove).toHaveBeenCalled());
+    await waitFor(() => expect(m.clean).toHaveBeenCalled());
     job.emit(removing(0, 2, 1, 0.3, 125));
     job.emit({ phase: 'fellBackToProcessor', reason: 'device lost' });
     await fireEvent.click(await screen.findByRole('button', { name: copy.device.showDetails }));
@@ -605,19 +605,19 @@ describe('Done', () => {
     expect(screen.queryByRole('button', { name: copy.done.saveWatermark })).toBeNull();
     expect(screen.getByText('Photo 2 of 3')).toBeTruthy();
     expect(screen.getByAltText(copy.beforeAfter.before).getAttribute('src')).toBe('puw://original/2');
-    expect(m.saveWatermark).toHaveBeenCalledTimes(1);
+    expect(m.saveGroup).toHaveBeenCalledTimes(1);
     await fireEvent.click(screen.getByRole('button', { name: copy.done.startNewSet }));
     await waitFor(() => expect(wizard.screen).toBe('add'));
     expect(wizard.savedGroups).toEqual([]);
     expect(wizard.resultIndex).toBe(0);
   });
 
-  it('saveWatermarkUsesDefaultName', async () => {
+  it('savingCallsSaveGroup', async () => {
     stepFive(report({ done: [done(1)] }));
     const field = (await screen.findByDisplayValue('Watermark from 2026-11-25')) as HTMLInputElement;
     expect(screen.getByLabelText(copy.done.name)).toBe(field);
     await fireEvent.click(screen.getByRole('button', { name: 'Save this watermark for next time' }));
-    expect(m.saveWatermark).toHaveBeenCalledWith(1, 'Watermark from 2026-11-25');
+    expect(m.saveGroup).toHaveBeenCalledWith(1, 'Watermark from 2026-11-25');
     expect(await screen.findByText('Saved')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Save this watermark for next time' })).toBeNull();
   });
@@ -627,26 +627,27 @@ describe('Done', () => {
     const field = (await screen.findByDisplayValue('Watermark from 2026-11-25')) as HTMLInputElement;
     await fireEvent.input(field, { target: { value: '   ' } });
     await fireEvent.click(screen.getByRole('button', { name: copy.done.saveWatermark }));
-    expect(m.saveWatermark).not.toHaveBeenCalled();
+    expect(m.saveGroup).not.toHaveBeenCalled();
     expect(screen.getByText(copy.saved.emptyName)).toBeTruthy();
     await fireEvent.input(field, { target: { value: ' Studio ' } });
-    m.saveWatermark.mockRejectedValueOnce({ message: '', details: '' });
+    m.saveGroup.mockRejectedValueOnce({ message: '', details: '' });
     await fireEvent.click(screen.getByRole('button', { name: copy.done.saveWatermark }));
     expect(await screen.findByText(copy.done.saveFailed)).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: copy.done.saveWatermark }));
-    expect(m.saveWatermark).toHaveBeenLastCalledWith(1, 'Studio');
+    expect(m.saveGroup).toHaveBeenLastCalledWith(1, 'Studio');
     expect(await screen.findByText(copy.done.savedWatermark)).toBeTruthy();
   });
 
-  it('leftOutListed', async () => {
+  it('noLeftOutList', async () => {
     stepFive(report({ done: [done(1)], leftOut: [{ id: 5, name: 'a.jpg' }, { id: 6, name: 'b.jpg' }] }));
-    expect(await screen.findByText('Left out: 2 photos')).toBeTruthy();
-    expect(screen.getByText('a.jpg')).toBeTruthy();
-    expect(screen.getByText('b.jpg')).toBeTruthy();
+    await screen.findByDisplayValue('Watermark from 2026-11-25');
+    expect(screen.queryByText(/Left out/)).toBeNull();
+    expect(screen.queryByText('a.jpg')).toBeNull();
+    expect(screen.queryByText('b.jpg')).toBeNull();
   });
 
-  it('oneSaveRowPerGroup', async () => {
-    m.groupsState.mockResolvedValue(state(info(1), info(2)));
+  it('doneRowsFromTheBoard', async () => {
+    m.boardState.mockResolvedValue(state(info(1), info(2)));
     stepFive(report({ done: [done(1)] }));
     const one = await screen.findByLabelText(copy.done.groupName(1));
     const two = screen.getByLabelText(copy.done.groupName(2));
@@ -655,8 +656,20 @@ describe('Done', () => {
     expect(screen.getAllByRole('button', { name: copy.done.saveWatermark })).toHaveLength(2);
   });
 
+  it('rowsAndNamesFromTheBoard', async () => {
+    m.boardState.mockResolvedValue(
+      state(info(1, { savedName: 'Studio', edited: true }), info(2, { savedName: 'Wedding', canSave: false }), info(3), info(4)),
+    );
+    stepFive(report({ done: [done(1)] }));
+    expect(await screen.findByDisplayValue('Studio (edited)')).toBeTruthy();
+    expect(screen.queryByLabelText(copy.done.groupName(2))).toBeNull();
+    expect(screen.getByLabelText(copy.done.groupName(3))).toBeTruthy();
+    expect(screen.getByDisplayValue('Watermark from 2026-11-25 (group 3)')).toBeTruthy();
+    expect(screen.getByDisplayValue('Watermark from 2026-11-25 (group 4)')).toBeTruthy();
+  });
+
   it('groupWithoutPhotosHasNoRow', async () => {
-    m.groupsState.mockResolvedValue(state(info(1), info(2, { photos: 0 })));
+    m.boardState.mockResolvedValue(state(info(1), info(2, { photos: 0 })));
     stepFive(report({ done: [done(1)] }));
     expect(await screen.findByLabelText(copy.done.groupName(1))).toBeTruthy();
     expect(screen.queryByLabelText(copy.done.groupName(2))).toBeNull();
@@ -664,7 +677,7 @@ describe('Done', () => {
   });
 
   it('savedGroupWithoutEditsHasNoRow', async () => {
-    m.groupsState.mockResolvedValue(state(info(1, { savedName: 'Studio', canSave: false }), info(2)));
+    m.boardState.mockResolvedValue(state(info(1, { savedName: 'Studio', canSave: false }), info(2)));
     stepFive(report({ done: [done(1)] }));
     expect(await screen.findByLabelText(copy.done.groupName(2))).toBeTruthy();
     expect(await screen.findByDisplayValue('Watermark from 2026-11-25 (group 2)')).toBeTruthy();
@@ -673,22 +686,22 @@ describe('Done', () => {
   });
 
   it('editedSavedGroupDefaultsToTheEditedName', async () => {
-    m.groupsState.mockResolvedValue(state(info(1, { savedName: 'Studio', edited: true })));
+    m.boardState.mockResolvedValue(state(info(1, { savedName: 'Studio', edited: true })));
     stepFive(report({ done: [done(1)] }));
     expect(await screen.findByDisplayValue('Studio (edited)')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: copy.done.saveWatermark }));
-    expect(m.saveWatermark).toHaveBeenCalledWith(1, 'Studio (edited)');
+    expect(m.saveGroup).toHaveBeenCalledWith(1, 'Studio (edited)');
   });
 
   it('savedShowsPerGroup', async () => {
-    m.groupsState.mockResolvedValue(state(info(1), info(2)));
+    m.boardState.mockResolvedValue(state(info(1), info(2)));
     const wizard = wizardWith(report({ done: [done(1)] }));
     const first = render(Done, { wizard });
     await screen.findByLabelText(copy.done.groupName(2));
     await fireEvent.click(screen.getAllByRole('button', { name: copy.done.saveWatermark })[1]);
     // With several groups the line says which one was saved.
     expect(await screen.findByText('Group 2: saved')).toBeTruthy();
-    expect(m.saveWatermark).toHaveBeenCalledWith(2, 'Watermark from 2026-11-25 (group 2)');
+    expect(m.saveGroup).toHaveBeenCalledWith(2, 'Watermark from 2026-11-25 (group 2)');
     expect(screen.queryByText(copy.done.savedWatermark)).toBeNull();
     expect(screen.getAllByRole('button', { name: copy.done.saveWatermark })).toHaveLength(1);
     expect(wizard.savedGroups).toEqual([2]);
@@ -697,11 +710,11 @@ describe('Done', () => {
     await screen.findByLabelText(copy.done.groupName(1));
     expect(screen.getAllByText(copy.done.savedGroup(2))).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: copy.done.saveWatermark })).toHaveLength(1);
-    expect(m.saveWatermark).toHaveBeenCalledTimes(1);
+    expect(m.saveGroup).toHaveBeenCalledTimes(1);
   });
 
   it('groupsFailureSaysSo', async () => {
-    m.groupsState.mockRejectedValue({ message: '', details: '' });
+    m.boardState.mockRejectedValue({ message: '', details: '' });
     stepFive(report({ done: [done(1)] }));
     expect(await screen.findByText(copy.done.groupsFailed)).toBeTruthy();
     expect(screen.queryByRole('button', { name: copy.done.saveWatermark })).toBeNull();
@@ -715,7 +728,7 @@ describe('Done', () => {
   });
 
   it('newSetClearsGroups', async () => {
-    m.groupsState.mockResolvedValue(state(info(1), info(2)));
+    m.boardState.mockResolvedValue(state(info(1), info(2)));
     const wizard = stepFive(report({ done: [done(1)] }));
     wizard.startDraft({ sample: [1], representative: 1 }, [1]);
     wizard.confirmDraft();
@@ -745,6 +758,27 @@ describe('Done', () => {
     expect(wizard.canGoBack).toBe(false);
   });
 
+  it('newSetStopsARunningFindingFirst', async () => {
+    const finder = await import('../lib/finding.svelte');
+    const order: string[] = [];
+    m.clearPhotos.mockImplementation(async () => {
+      order.push('clear');
+    });
+    const stop = vi.spyOn(finder, 'stopFinding').mockImplementation(async () => {
+      order.push('stop');
+    });
+    finder.finding.running = true;
+    try {
+      const wizard = stepFive(report({ done: [done(1)] }));
+      await fireEvent.click(screen.getByRole('button', { name: copy.done.startNewSet }));
+      await waitFor(() => expect(wizard.screen).toBe('add'));
+      expect(order).toEqual(['stop', 'clear']);
+    } finally {
+      finder.finding.running = false;
+      stop.mockRestore();
+    }
+  });
+
   it('newSetFailureStays', async () => {
     const wizard = stepFive(report({ done: [done(1)] }));
     m.clearPhotos.mockRejectedValueOnce({ message: '', details: '' });
@@ -754,7 +788,7 @@ describe('Done', () => {
   });
 
   it('noBannedWordsRendered', async () => {
-    m.groupsState.mockResolvedValue(state(info(1), info(2, { savedName: 'Studio', edited: true })));
+    m.boardState.mockResolvedValue(state(info(1), info(2, { savedName: 'Studio', edited: true })));
     stepFive(
       report({
         done: [done(1), done(2)],

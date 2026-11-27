@@ -233,12 +233,8 @@ describe('copy', () => {
     expect(w.placing).toBe('Finding the watermark on this photo...');
     expect(w.placeFailed).toBe('The watermark area could not be shown on this photo.');
 
-    expect(copy.saved.useForThese).toBe('Use for these photos');
-    expect(copy.saved.useOne('Studio')).toBe('Use Studio for these photos');
     expect(copy.saved.useFailed).toBe('The saved watermark could not be used.');
 
-    expect(copy.done.leftOut(38)).toBe('Left out: 38 photos');
-    expect(copy.done.leftOut(1)).toBe('Left out: 1 photo');
     expect(copy.done.groupName(2)).toBe('Name for the saved watermark of group 2');
     expect(copy.done.groupDefault('Watermark from 2026-11-26', 2)).toBe('Watermark from 2026-11-26 (group 2)');
     expect(copy.done.editedName('Studio')).toBe('Studio (edited)');

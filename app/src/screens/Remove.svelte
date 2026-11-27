@@ -8,18 +8,18 @@
 
 <script lang="ts">
   // Step 4, "Remove": checks that the results can be saved (or asks for a folder), then removes
-  // the watermark from every ticked photo with a bar, "Photo X of Y", the time left and the
+  // the watermark from every picked photo with a bar, "Photo X of Y", the time left and the
   // photo being worked on. Stop asks first. While it runs, closing the window asks too.
   import { onMount } from 'svelte';
   import {
     appStatus,
     checkOutput,
     chooseFolder,
+    clean,
     closeWindow,
     imageUrl,
     onCloseRequested,
     onQuitRequested,
-    remove,
     setOutputOverride,
   } from '../lib/api';
   import DeviceChip from '../lib/components/DeviceChip.svelte';
@@ -175,7 +175,7 @@
     void guard();
     let report: RemoveReport | null = null;
     try {
-      const run = remove(onEvent);
+      const run = clean(onEvent);
       call = run;
       report = await run;
     } catch (e) {
