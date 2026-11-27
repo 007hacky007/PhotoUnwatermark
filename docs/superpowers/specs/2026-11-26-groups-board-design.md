@@ -169,7 +169,7 @@ Layout (mockup groups-board.html): the editor on top, rows below.
   affect the other.
 - **Find more photos for this group.** A button on the current group ("Look for this watermark in the N not grouped
   photos") runs matching of the group's drawing over "Not grouped" and moves the photos found into the group (with
-  "?" where unsure). Useful after painting a new group. Builder's call where the button sits.
+  a yellow check where unsure at the shared spot, "?" where unsure elsewhere). Useful after painting a new group. Builder's call where the button sits.
 - **Moving on.** "Next: choose photos to clean" is disabled while any group still holds "?" photos or has no
   drawing, with the reason next to it ("3 photos marked ? need a look: click them or drag them out"). Photos in
   "Not grouped" do not block; they cannot be cleaned (step 4 says so).
@@ -219,20 +219,20 @@ edited gets no row; an edited one offers "<saved name> (edited)").
 - The Plan 2 no-op rule applies per group: a removal result stays valid while the group's shape and that photo's spot
   are unchanged; otherwise the photo is cleaned again.
 - **Adding photos later.** Add photos stays reachable from the board ("Add more photos"). New photos are matched
-  against the existing groups (they join with their own spots, "?" where unsure); the rest go through the finding
+  against the existing groups (they join with their own spots, a yellow check where unsure at the shared spot, "?" where unsure elsewhere); the rest go through the finding
   rounds of the next section. Groups and hand work are kept. Back from step 2 while finding runs stops it and
   returns to Add photos; groups found so far are kept only when finding was started from the board.
 
 ## How the groups are made (Finding watermarks)
 
 1. **Saved watermarks first (cheap).** Each saved watermark is matched over all photos; photos found go into a group
-   named after it (one group per saved watermark and spot). Unsure photos join with "?".
+   named after it (one group per saved watermark and spot). Unsure photos join with a yellow check at the shared spot, with "?" elsewhere.
 2. **Then repeat on what is left**, while photos remain and the last round made a group:
    - Build the set layers from the remaining photos (per size, as today) and run the first guess on a small sample
      of them (as many as today's first guess uses; the builder picks the sample to cover the remaining sizes, the
      largest size group first).
    - Take the best sample result as the round's drawing (the reference photo's guess, after the speck filter, as
-     today), match it over all remaining photos, and form a group from the photos found (unsure with "?").
+     today), match it over all remaining photos, and form a group from the photos found (unsure: a yellow check at the shared spot, "?" elsewhere).
      The reference photo itself joins the group.
    - The other sampled photos whose own first guess (already paid for) found something and that the round's drawing
      did not find are tried next round with their own guess as the drawing before any new sample is taken.
