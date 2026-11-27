@@ -1745,3 +1745,145 @@ fn synth_finding_costs() {
     let sc = synth_scenario(tmp.path());
     run_finding_costs(&models, &sc);
 }
+
+/// The finding on the real set-a (8 photos, one fixed watermark) and set-b (one photo of another
+/// size), with the models warm: one group holds every set-a photo, each `Found` or a yellow
+/// check with its spot within 1 % of identity, and not the set-b photo; the first group comes
+/// within 40 s. Prints the total time, the time to the first group, the rounds, the photos
+/// prepared, and `F` and `T_B` of the finding costs with this run's round (its layers and first
+/// guesses) in place of the modelled one; the other costs are the full Core ML row recorded by
+/// `real_finding_costs` (`docs/notes/thresholds.md`, "Finding speed (Plan 2c)"). Aggregates only.
+/// `PUW_MODELS_DIR=$PWD/models PUW_REAL_DIR=$PWD/local/real cargo test -p puw-app --release
+/// --test timings real_finding_rounds -- --ignored --nocapture`.
+#[test]
+#[ignore = "acceptance run, needs models and local photos"]
+fn real_finding_rounds() {
+    let Some(models) = common::models_dir() else {
+        eprintln!("skipped: PUW_MODELS_DIR not set");
+        return;
+    };
+    let Some(real) = std::env::var_os("PUW_REAL_DIR").map(PathBuf::from) else {
+        eprintln!("skipped: PUW_REAL_DIR not set");
+        return;
+    };
+    let work = common::synth_dir()
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("local")
+        .join("timing");
+    let data = work.join("data-rounds");
+    let _ = fs::remove_dir_all(&data);
+    let c = core(&models, &work.join("coreml-cache"), &data, Detail::Best);
+    let a = photos_in(&real.join("set-a"));
+    assert_eq!(a.len(), 8, "set-a has 8 photos");
+    let b = photos_in(&real.join("set-b"));
+    assert_eq!(b.len(), 1, "set-b has 1 photo");
+    let mut all = a.clone();
+    all.extend(b.iter().cloned());
+    let ids = add(&c, &all);
+    let (set_a, other) = (&ids[..a.len()], ids[a.len()]);
+    // Warm: the models are loaded (and compiled into the cache) before the finding starts.
+    c.ensure_models(
+        &[ModelKind::Segmenter, ModelKind::Face],
+        LoadPurpose::Finder,
+        &|_| {},
+    )
+    .unwrap();
+
+    let start = Instant::now();
+    // Seconds from the start: the first and last `Reading` event of the first round, and the
+    // first event with a group.
+    let marks: Mutex<(Option<f64>, Option<f64>, Option<f64>)> = Mutex::new((None, None, None));
+    let ev = |e: ProgressEvent| {
+        let t = secs(start);
+        let mut m = marks.lock().unwrap();
+        match e {
+            ProgressEvent::Reading { .. } if m.2.is_none() => {
+                m.0.get_or_insert(t);
+                m.1 = Some(t);
+            }
+            ProgressEvent::Finding { groups, .. } if !groups.is_empty() => {
+                m.2.get_or_insert(t);
+            }
+            _ => {}
+        }
+    };
+    let r = c.find_groups(&ev).unwrap();
+    let total = secs(start);
+    let (read_from, read_to, first) = *marks.lock().unwrap();
+    let first = first.expect("a group was made");
+    let (read_from, read_to) = (read_from.unwrap(), read_to.unwrap());
+    let layers = read_to - read_from;
+    let sample = puw_core::FindProfile::full().sample.min(ids.len());
+    let guesses = first - read_to;
+    eprintln!(
+        "real_finding_rounds (load average {}): total {total:.1} s, first group {first:.1} s, {r:?}, {} prepared for {} photos; round: layers {layers:.2} s over {} photos, {sample} first guesses {guesses:.2} s",
+        load_avg(),
+        c.photos_prepared(),
+        ids.len(),
+        ids.len()
+    );
+
+    let board = c.board();
+    let n = board.groups.len();
+    let mut seen: Vec<u32> = board
+        .groups
+        .iter()
+        .flat_map(|g| g.photos.iter().map(|p| p.id))
+        .chain(board.not_grouped.iter().copied())
+        .chain(board.still_looking.iter().copied())
+        .chain(board.unreadable.iter().copied())
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), ids.len(), "counts add up ({n} groups)");
+    let g = board
+        .groups
+        .iter()
+        .find(|g| g.photos.iter().any(|p| p.id == set_a[0]))
+        .expect("set-a is in a group");
+    let (fw, fh) = (g.frame.width, g.frame.height);
+    for &id in set_a {
+        let p = g
+            .photos
+            .iter()
+            .find(|p| p.id == id)
+            .expect("every set-a photo in the group");
+        let (ew, eh) = c.edit_size(id).unwrap();
+        assert_eq!((ew, eh), (fw, fh), "set-a photos share one size");
+        let tol = 0.01 * ew.max(eh) as f32;
+        assert!(!p.unsure, "a set-a photo with a \"?\"");
+        assert!(
+            p.spot.close_to(&puw_app::Spot::IDENTITY, (ew, eh), tol),
+            "a set-a photo placed elsewhere"
+        );
+    }
+    assert!(
+        g.photos.iter().all(|p| p.id != other),
+        "the set-b photo is in the set-a group"
+    );
+    let found = g.photos.iter().filter(|p| !p.likely).count();
+    eprintln!(
+        "set-a group: {} photos, {found} found, {} yellow checks; {} groups in all",
+        g.photos.len(),
+        g.likely,
+        n
+    );
+    assert!(first <= 40.0, "first group after {first:.1} s");
+
+    // F and T_B with this run's round: `layers8` from the layers of these 9 photos, `guess`
+    // from its first guesses; the rest as `real_finding_costs` recorded them (full, Core ML).
+    let costs = Costs {
+        load: 0.94,
+        prep: 0.063,
+        hit: 0.193,
+        hit_nb: 2.95,
+        moved: 1.33,
+        miss: 0.266,
+        layers8: layers,
+        guess: guesses / sample as f64,
+    };
+    let (f, _, t_b) = costs.models(sample);
+    eprintln!("with this round: F {f:.1} s, T_B {t_b:.1} s");
+}

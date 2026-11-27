@@ -1,7 +1,7 @@
 //! The groups board as `AppCore` calls: plain reads and edits, no models and no photo reads.
 
 use super::*;
-use crate::board::{BoardState, MoveTo};
+use crate::board::{BoardState, JoinAs, MoveTo};
 use crate::spot::Spot;
 
 impl AppCore {
@@ -84,8 +84,13 @@ impl AppCore {
     pub fn place_for_tests(&self, id: PhotoId, group: u32, spot: Spot, unsure: bool) {
         let mut s = self.session();
         let s = &mut *s;
+        let how = if unsure {
+            JoinAs::Unsure
+        } else {
+            JoinAs::Found
+        };
         s.board
-            .join_found(&s.photos, id, group, spot, 1.0, unsure)
+            .join_found(&s.photos, id, group, spot, 1.0, how)
             .expect("place_for_tests");
     }
 

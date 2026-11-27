@@ -6,7 +6,8 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use image::{GrayImage, Luma};
-use puw_app::{AppCore, DataDirs, PhotoState, ProgressEvent, Settings};
+use puw_app::{AppCore, BoardState, DataDirs, PhotoState, ProgressEvent, Settings};
+use puw_core::{Guess, LoadedPhoto, Mask, SetLayers};
 
 /// Folder with the model files, from `PUW_MODELS_DIR`. Tests that need models return early
 /// with `eprintln!("skipped: PUW_MODELS_DIR not set")` when this is `None`.
@@ -336,4 +337,97 @@ pub fn bars_logo() -> GrayImage {
         let band = y % 14;
         Luma([if band < 9 { 255 } else { 0 }])
     })
+}
+
+// ---- Finding ----
+
+/// The ids a first guess was called with, in order.
+pub type Calls = Mutex<Vec<u32>>;
+
+/// The first guess for `AppCore::find_groups_with` in tests: each photo's truth (the file of the
+/// same name in `mask/` next to its `marked/` folder) with confidence 0.9, empty for a photo
+/// without one (any photo outside a `marked/` folder). Records every call in `calls`.
+pub fn truth_guess(
+    calls: &Calls,
+) -> impl Fn(u32, &LoadedPhoto, &SetLayers) -> puw_core::Result<Guess> + Sync + '_ {
+    move |id, photo, _| {
+        calls.lock().unwrap().push(id);
+        let (w, h) = photo.rgb.dimensions();
+        Ok(Guess {
+            mask: truth_of(&photo.path).unwrap_or_else(|| Mask::new(w, h)),
+            confidence: 0.9,
+        })
+    }
+}
+
+/// The truth of a photo in a `marked/` folder, when there is one.
+pub fn truth_of(path: &Path) -> Option<GrayImage> {
+    let marked = path.parent()?;
+    if marked.file_name()? != "marked" {
+        return None;
+    }
+    let mask = marked.parent()?.join("mask").join(path.file_name()?);
+    let m = image::open(mask).ok()?.to_luma8();
+    Some(puw_core::mask::binarize(&m))
+}
+
+/// Group photos, `not_grouped`, `still_looking` and `unreadable` are all `n` photos, each once.
+pub fn assert_board_counts(b: &BoardState, n: usize) {
+    let mut seen: Vec<u32> = b
+        .groups
+        .iter()
+        .flat_map(|g| g.photos.iter().map(|p| p.id))
+        .chain(b.not_grouped.iter().copied())
+        .chain(b.still_looking.iter().copied())
+        .chain(b.unreadable.iter().copied())
+        .collect();
+    assert_eq!(seen.len(), n, "{b:?}");
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), n, "an id twice: {b:?}");
+}
+
+/// [`assert_board_counts`] for the board of `core` now.
+pub fn assert_counts(core: &AppCore) {
+    assert_board_counts(&core.board(), core.photos().len());
+}
+
+/// The photos of every listed group, sorted, by group number.
+pub fn group_sets(b: &BoardState) -> Vec<(u32, Vec<u32>)> {
+    b.groups
+        .iter()
+        .map(|g| {
+            let mut ids: Vec<u32> = g.photos.iter().map(|p| p.id).collect();
+            ids.sort_unstable();
+            (g.number, ids)
+        })
+        .collect()
+}
+
+/// The group photo `id` is in.
+pub fn group_of(b: &BoardState, id: u32) -> Option<u32> {
+    b.groups
+        .iter()
+        .find(|g| g.photos.iter().any(|p| p.id == id))
+        .map(|g| g.number)
+}
+
+/// Photo `id` as the board shows it in its group.
+pub fn board_photo(b: &BoardState, id: u32) -> Option<puw_app::BoardPhoto> {
+    b.groups
+        .iter()
+        .flat_map(|g| g.photos.iter())
+        .find(|p| p.id == id)
+        .cloned()
+}
+
+/// Adds the photos of `set/clean` named `names`; returns their ids in the same order.
+pub fn add_clean(core: &AppCore, set: &str, names: &[&str]) -> Vec<u32> {
+    let paths: Vec<PathBuf> = names
+        .iter()
+        .map(|n| synth(set).join("clean").join(format!("{n}.png")))
+        .collect();
+    let added = core.add_paths(&paths).unwrap();
+    assert_eq!(added.added.len(), names.len(), "{:?}", added.skipped);
+    added.added.iter().map(|p| p.id).collect()
 }

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::Result;
 use crate::area::Area;
 use crate::images::edit_size;
+use crate::jobs::GroupCount;
 use crate::photos::{PhotoId, PhotoList};
 use crate::spot::Spot;
 
@@ -37,7 +38,7 @@ pub(crate) struct Frame {
 /// The saved watermark a group was started from.
 #[derive(Debug, Clone)]
 pub(crate) struct SavedFrom {
-    // Read when a saved watermark starts a group.
+    // Set by finding; read when the group is saved (the saving task).
     #[allow(dead_code)]
     pub id: String,
     pub name: String,
@@ -47,9 +48,9 @@ pub(crate) struct SavedFrom {
 /// shape at `spot`. A match transform `T` gives the spot `spot.then(&from_transform(T))`. For a
 /// saved watermark used as it is, `on` is `None` and `spot` the identity.
 #[derive(Debug, Clone)]
-// Read by the finding task.
-#[allow(dead_code)]
 pub(crate) struct Learned {
+    // Set by finding; read when the group's picture is made (the saving task).
+    #[allow(dead_code)]
     pub on: Option<PhotoId>,
     pub spot: Spot,
     pub template: Arc<WatermarkTemplate>,
@@ -64,8 +65,6 @@ pub(crate) struct Group {
     pub saved: Option<SavedFrom>,
     pub edited: bool,
     /// Dropped whenever the shape changes, and only then.
-    // Set by the finding task.
-    #[allow(dead_code)]
     pub learned: Option<Learned>,
 }
 
@@ -88,6 +87,17 @@ pub(crate) struct Member {
     /// Yellow check: matching `Unsure` within 1 % of the shared spot. Never with `unsure`.
     pub likely: bool,
     pub score: f32,
+}
+
+/// How finding (or matching) joins a photo to a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinAs {
+    /// Found: no mark.
+    Found,
+    /// Unsure: a yellow check at the shared spot, "?" elsewhere.
+    Unsure,
+    /// "?" wherever it is: the pieces were placed apart, or a guess found nowhere else.
+    Ask,
 }
 
 /// What one action of the person changed, to put back exactly that.
@@ -115,8 +125,6 @@ pub(crate) struct Board {
     pub current: Option<u32>,
     pub next_number: u32,
     /// Photos finding has looked at.
-    // Used by the finding task.
-    #[allow(dead_code)]
     pub looked: HashSet<PhotoId>,
     /// Photos the person placed or settled; finding never moves them.
     pub owned: HashSet<PhotoId>,
@@ -125,6 +133,8 @@ pub(crate) struct Board {
     pub found: HashMap<(PhotoId, u32), (Spot, f32)>,
     pub undo: Vec<UndoStep>,
     pub finding: bool,
+    /// Groups the person emptied while finding runs: finding adds no more photos to them.
+    pub closed: HashSet<u32>,
     pub revision: u64,
 }
 
@@ -141,6 +151,7 @@ impl Default for Board {
             found: HashMap::new(),
             undo: Vec::new(),
             finding: false,
+            closed: HashSet::new(),
             revision: 0,
         }
     }
@@ -245,7 +256,7 @@ impl Board {
             .ok_or_else(|| no_group(n))
     }
 
-    fn group_mut(&mut self, n: u32) -> Result<&mut Group> {
+    pub fn group_mut(&mut self, n: u32) -> Result<&mut Group> {
         self.groups
             .iter_mut()
             .find(|g| g.number == n)
@@ -299,6 +310,25 @@ impl Board {
         step
     }
 
+    /// The groups photos `ids` are in now.
+    fn groups_of(&self, ids: impl IntoIterator<Item = PhotoId>) -> HashSet<u32> {
+        ids.into_iter()
+            .filter_map(|id| self.members.get(&id).map(|m| m.group))
+            .collect()
+    }
+
+    /// While finding runs, every group of `before` that has no photo left is closed to it.
+    fn close_emptied(&mut self, before: HashSet<u32>) {
+        if !self.finding {
+            return;
+        }
+        for n in before {
+            if !self.members.values().any(|m| m.group == n) {
+                self.closed.insert(n);
+            }
+        }
+    }
+
     fn push_undo(&mut self, step: UndoStep) {
         self.undo.push(step);
         if self.undo.len() > UNDO_DEPTH {
@@ -306,11 +336,23 @@ impl Board {
         }
     }
 
+    /// One undo step for the photos `ids` that "Look for this watermark" joined from Not
+    /// grouped (with `current` the current group when it started). None joined: no step.
+    pub fn push_joined(&mut self, ids: &[PhotoId], current: Option<u32>) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut step = UndoStep::new(current);
+        step.photos = ids.iter().map(|&id| (id, None)).collect();
+        self.push_undo(step);
+    }
+
     /// Takes back the last action of the person. False when there is none.
     pub fn undo_move(&mut self) -> bool {
         let Some(step) = self.undo.pop() else {
             return false;
         };
+        let emptied = self.groups_of(step.photos.iter().map(|p| p.0));
         for (id, before) in step.photos {
             match before {
                 Some(m) => {
@@ -328,6 +370,7 @@ impl Board {
                 self.groups.retain(|g| g.number != n);
             }
         }
+        self.close_emptied(emptied);
         self.bump();
         true
     }
@@ -364,6 +407,7 @@ impl Board {
         }
 
         let mut step = self.step_for(&ids);
+        let emptied = self.groups_of(ids.iter().copied());
         let target = match to {
             MoveTo::NotGrouped => None,
             MoveTo::Group(n) => Some(n),
@@ -410,6 +454,7 @@ impl Board {
             }
         }
         self.owned.extend(ids.iter().copied());
+        self.close_emptied(emptied);
         self.push_undo(step);
         self.bump();
         Ok(if matches!(to, MoveTo::NewGroup) {
@@ -460,8 +505,9 @@ impl Board {
         self.members.insert(id, member);
     }
 
-    /// Joins as matching would (finding itself uses the same rules): the photo is not owned.
-    /// A matching `Unsure` within 1 % of the shared spot is a yellow check, else "?".
+    /// Joins as matching (and finding) does: the photo is looked at and not owned. A matching
+    /// `Unsure` within 1 % of the shared spot (the dropped spot for the photo's size) is a
+    /// yellow check, elsewhere "?"; [`JoinAs::Ask`] is always "?".
     pub fn join_found(
         &mut self,
         photos: &PhotoList,
@@ -469,13 +515,13 @@ impl Board {
         n: u32,
         spot: Spot,
         score: f32,
-        unsure: bool,
+        how: JoinAs,
     ) -> Result<()> {
         let size = readable_size(photos, id)?;
         let shared = self.dropped_spot(n, size)?;
         let frame = self.group(n)?.frame.size;
         let tol = LIKELY_SHARE * size.0.max(size.1) as f32;
-        let likely = unsure && spot.close_to(&shared, frame, tol);
+        let likely = how == JoinAs::Unsure && spot.close_to(&shared, frame, tol);
         self.found.insert((id, n), (spot, score));
         self.looked.insert(id);
         self.members.insert(
@@ -484,13 +530,101 @@ impl Board {
                 group: n,
                 spot,
                 start: spot,
-                unsure: unsure && !likely,
+                unsure: how != JoinAs::Found && !likely,
                 likely,
                 score,
             },
         );
         self.bump();
         Ok(())
+    }
+
+    /// A new photo in no group that the person has not placed: finding may still sort it.
+    pub fn still_new(&self, photos: &PhotoList, id: PhotoId) -> bool {
+        photos.get(id).is_some_and(|e| e.info.problem.is_none())
+            && !self.looked.contains(&id)
+            && !self.members.contains_key(&id)
+            && !self.owned.contains(&id)
+    }
+
+    /// Finding may add photos to group `n`: it exists and the person did not empty it.
+    pub fn open_to_finding(&self, n: u32) -> bool {
+        self.groups.iter().any(|g| g.number == n) && !self.closed.contains(&n)
+    }
+
+    /// Makes group `n`'s one photo, its frame photo `id`, a "?" (a one-photo group from a guess
+    /// found nowhere else), unless the person placed it or another photo joined.
+    pub fn ask_about_lone_frame(&mut self, n: u32, id: PhotoId) {
+        let alone = self.members.iter().all(|(&i, m)| m.group != n || i == id);
+        if !alone || self.owned.contains(&id) {
+            return;
+        }
+        if let Some(m) = self.members.get_mut(&id).filter(|m| m.group == n) {
+            m.unsure = true;
+            m.likely = false;
+            self.bump();
+        }
+    }
+
+    /// A new group made by finding (not an action of the person: no undo step), the current
+    /// one when there is none. Returns its number.
+    pub fn add_found_group(
+        &mut self,
+        frame: Frame,
+        shape: Area,
+        saved: Option<SavedFrom>,
+        learned: Learned,
+    ) -> u32 {
+        let number = self.next_number;
+        self.next_number += 1;
+        self.groups.push(Group {
+            number,
+            frame,
+            shape: Arc::new(shape),
+            saved,
+            edited: false,
+            learned: Some(learned),
+        });
+        if self.current.is_none() {
+            self.current = Some(number);
+        }
+        self.bump();
+        number
+    }
+
+    /// The groups with photos and their counts, and the new photos in no group yet, for the
+    /// finding's progress.
+    pub fn finding_counts(&self, photos: &PhotoList) -> (Vec<GroupCount>, u32) {
+        let mut counts: HashMap<u32, u32> = HashMap::new();
+        let mut left = 0;
+        for info in photos.infos() {
+            if info.problem.is_some() {
+                continue;
+            }
+            match self.members.get(&info.id) {
+                Some(m) if self.groups.iter().any(|g| g.number == m.group) => {
+                    *counts.entry(m.group).or_default() += 1;
+                }
+                _ => left += u32::from(self.is_looking_at(info.id)),
+            }
+        }
+        let groups = self
+            .groups
+            .iter()
+            .filter_map(|g| {
+                counts.get(&g.number).map(|&photos| GroupCount {
+                    number: g.number,
+                    photos,
+                })
+            })
+            .collect();
+        (groups, left)
+    }
+
+    /// A readable photo in no group that finding has not looked at and the person did not
+    /// place.
+    fn is_looking_at(&self, id: PhotoId) -> bool {
+        !self.looked.contains(&id) && !self.owned.contains(&id)
     }
 
     /// The person looked at the photo: its "?" or yellow check is settled. Only a "?" makes the
@@ -648,7 +782,7 @@ impl Board {
                 .get(&info.id)
                 .and_then(|m| Some((m, self.groups.iter().find(|g| g.number == m.group)?)));
             let Some((m, g)) = member else {
-                if self.finding && !self.looked.contains(&info.id) {
+                if self.finding && self.is_looking_at(info.id) {
                     still_looking.push(info.id);
                 } else {
                     not_grouped.push(info.id);

@@ -3,15 +3,14 @@
 //! until unsure photos are handled, and the grid images. The locking rules of [`AppCore`] (see
 //! `core.rs`) apply here too.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use puw_core::{MatchStatus, PositionPrior, SetLayers, WatermarkTemplate, load, match_with};
-use rayon::prelude::*;
 use serde::Serialize;
 
-use super::{AppCore, lock, no_photo};
+use super::{AppCore, no_photo};
 use crate::images::{area_from_edit, jpeg, overlay};
-use crate::jobs::{Events, Job, ProgressEvent};
+use crate::jobs::{Events, Job, ProgressEvent, on_half_the_cores};
 use crate::photos::{PhotoId, Problem};
 use crate::session::{Area, Matched, Unmatched};
 use crate::{AppError, Result};
@@ -191,8 +190,6 @@ impl AppCore {
         ev: Events,
     ) -> Result<()> {
         let total = todo.len() as u32;
-        // Held while the event is sent, so events go out one at a time with `done` growing.
-        let done = Mutex::new(0u32);
         ev(ProgressEvent::Matching { done: 0, total });
         // Worked out once for the whole pass (it reads the layer of the template's size).
         let prior = if todo.is_empty() {
@@ -225,19 +222,12 @@ impl AppCore {
                     s.photos.set_problem(*id, problem);
                 }
             }
-            let mut done = lock(&done);
-            *done += 1;
-            ev(ProgressEvent::Matching { done: *done, total });
             Ok(())
         };
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) / 2;
-        match rayon::ThreadPoolBuilder::new()
-            .num_threads(threads.max(1))
-            .build()
-        {
-            Ok(pool) => pool.install(|| todo.par_iter().try_for_each(one)),
-            Err(_) => todo.iter().try_for_each(&one),
-        }
+        // Events go out one at a time with `done` growing, never under the session lock.
+        on_half_the_cores(todo, one, |done| {
+            ev(ProgressEvent::Matching { done, total })
+        })
     }
 
     /// Every group, and where the photos in none stand.

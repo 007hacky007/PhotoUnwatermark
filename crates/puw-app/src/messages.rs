@@ -18,6 +18,9 @@ pub enum AppError {
     NotReady,
     #[error("busy")]
     Busy,
+    /// The finding runs in the background; every other job waits for it.
+    #[error("finding runs")]
+    FindingRuns,
     #[error(transparent)]
     Download(#[from] DownloadError),
     /// The name chosen for the output folder cannot be a folder name.
@@ -62,6 +65,7 @@ pub fn user_message(err: &AppError) -> String {
             "The watermark remover is not ready yet. Please wait a moment and try again."
         }
         AppError::Busy => "The app is still working on your photos. Please wait until it finishes.",
+        AppError::FindingRuns => "Waiting for the search to finish.",
         AppError::Download(e) => return download_message(e),
         AppError::BadFolderName => {
             "A folder cannot have that name. Use a name without / \\ : * ? \" < > | that does not end with a dot or a space."
@@ -150,6 +154,7 @@ mod tests {
             AppError::NothingToRemove,
             AppError::NotReady,
             AppError::Busy,
+            AppError::FindingRuns,
             AppError::MissingModels("x".into()),
             AppError::BadFolderName,
             DownloadError::Network("x".into()).into(),
@@ -201,6 +206,10 @@ mod tests {
         assert_eq!(
             m(Error::Model("x".into())),
             "The watermark remover could not run on this photo."
+        );
+        assert_eq!(
+            user_message(&AppError::FindingRuns),
+            "Waiting for the search to finish."
         );
     }
 

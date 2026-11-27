@@ -1212,3 +1212,34 @@ for `F`, so they were not kept. The Windows rows are measured by the CI step (`w
 `real_triples_with_edited_drawings` (56 x 13) with `COARSE_REJECT` 0.20, load average 5-6, 2848 s:
 every count equals the Task 1 record (97/15, 112/0, 91/21, 29/83, 22/90, 2/110, shrunk 1 % 21/14
 with 9 not found and 68 `Unsure` elsewhere, shrunk 2 % 5/5, shrunk 3 % 2/1); 0 `Found` elsewhere.
+
+### The finding in the app (`find_groups`, Task 5)
+
+Real set-a (8 photos of 24 MP) and set-b (1 photo), `real_finding_rounds` in
+`crates/puw-app/tests/timings.rs`, full profile, Core ML, models warm, load average 6-10:
+
+| Total | First group | Rounds | Groups | Prepared | Round: layers (9 photos) | Round: 3 first guesses | F (this round) | T_B (this round) |
+|---|---|---|---|---|---|---|---|---|
+| 36.1 s | 27.7 s | 1 | 2 | 9 of 9 photos | 5.46 s | 22.29 s | 43.9 s | 271.6 s |
+
+Every set-a photo joined one group `Found` at identity (0 yellow checks, 0 "?"); the set-b photo
+made its own group. `F` and `T_B` are the models of the costs above with this run's round in place
+of the modelled one (`layers8` = the measured layers, `guess` = a third of the measured guesses,
+which here also hold building the drawing's template and preparing each sampled photo from the
+same pixels); the other costs are the full Core ML row above. Against the first-group target the
+real run is under 40 s (27.7 s for 9 photos); the 200-photo model with this round is 43.9 s, over
+by 3.9 s, the same term as Task 2's 41.6 (the first guesses, 7.4 s each here).
+
+Recall of the profiles in the app (`profile_recall_on_the_mixed_set`, ignored test in
+`crates/puw-app/tests/find.rs`: `find_groups` with the models on the mixed set plus `random`, 26
+photos: 20 with the text, 4 with the logo, 2 without; load average 6-14):
+
+| Profile | Time | Rounds | Text photos in their group | Logo photos in their group | Watermarked in the right group | Plain photos in no group | Group sizes |
+|---|---|---|---|---|---|---|---|
+| `full()` | 32.1 s | 2 | 16 of 20 | 4 of 4 | 0.83 | 0 of 2 | 16, 4, 2, 4 |
+| `light()` | 86.2 s | 6 (capped) | 15 of 20 | 1 of 4 | 0.67 | 0 of 2 | 16, 1, 1, 1, 1, 4 |
+
+At the app level `light()` is clearly worse than `full()`: no group holds more than one of the
+logo photos, and the search runs into the round cap. This was not tuned (the closing setting named above, `long_sides: [768,
+1280]` with one vote, is still the one to try). With both profiles both plain photos end in a group (the
+causes were not looked into here).

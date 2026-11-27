@@ -3,15 +3,27 @@
 //! # Locking
 //!
 //! `AppCore` has these locks, each held only for a few field reads or writes:
-//! the job slot, `settings`, `engine`, `session`, `announced` and the image caches (`image_cache`). No lock is held while a
-//! photo is read, a model loads or runs, an image is encoded, or progress is reported. The only
-//! nesting is `engine` -> `settings` (reading `prefer_gpu` while the engine is created); nothing
-//! takes them the other way round, so the locks cannot deadlock.
+//! the job slot, `settings`, `engine`, `session`, `announced`, `find_profile`, the image caches
+//! (`image_cache`) and the prepared photos (`match_cache`, held only to look a photo up or put
+//! one in; photos are read and prepared without it). No lock is held while a photo is read, a
+//! model loads or runs, a photo is matched, an image is encoded, or progress is reported. The
+//! only nesting is `engine` -> `settings` (reading `prefer_gpu` while the engine is created);
+//! nothing takes them the other way round, so the locks cannot deadlock.
 //!
-//! [`AppCore::match_all`] also has a counter lock of its own, held while each `Matching` event
-//! is sent so that events go out one at a time. A worker takes it only after it has released the
-//! session, and no `AppCore` lock is ever held when it is taken, so a callback that calls back
-//! into `AppCore` (to cancel, say) cannot deadlock either.
+//! [`AppCore::match_all`] and [`AppCore::look_for_more`] also have a counter lock of their own
+//! (and the finding a progress lock), held while each `Matching` (or `Finding`) event is made
+//! and sent so that events go out one at a time. A worker takes it only after it has released
+//! the session, and no `AppCore` lock is ever held when it is taken (making a `Finding` event
+//! locks the session inside it, briefly, and releases it before the event is sent), so a
+//! callback that calls back into `AppCore` (to cancel, or to read the board) cannot deadlock
+//! either.
+//!
+//! The finding ([`AppCore::find_groups`]) is the one job that runs in the background, while the
+//! person works on the board: it holds the job slot as a background job, so every other job
+//! gets [`AppError::FindingRuns`] instead of [`AppError::Busy`], and the plain board calls
+//! (which never touch the slot) answer alongside it. It locks the session only to copy a
+//! pass's inputs, to store one result and to take the numbers of an event (see `core/find.rs`),
+//! so a board call waits at most for one such store.
 //!
 //! A long call (detection, model loading, the saved-watermark offer, starting a group from a saved
 //! watermark, matching, adding, removing or clearing photos, confirming a group's area, clearing
@@ -28,14 +40,15 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use image::RgbImage;
 use puw_core::mask::{self, Mask};
 use puw_core::{
-    Engine, EngineOptions, Error, Guess, GuessOptions, Library, ModelKind, ModelPaths, Progress,
-    SetLayers, WatermarkTemplate, build_set_layers, build_template, guess_photo, load,
+    Engine, EngineOptions, Error, FindProfile, Guess, GuessOptions, Library, ModelKind, ModelPaths,
+    Progress, SetLayers, WatermarkTemplate, build_set_layers, build_template, guess_photo, load,
     pick_representative, representative_sample,
 };
 use serde::Serialize;
@@ -45,16 +58,19 @@ use crate::download::{self, model_assets};
 use crate::image_cache::ImageCache;
 use crate::images::{self, area_from_edit};
 use crate::jobs::{Events, Job, JobSlot, LoadPurpose, ProgressEvent, with_ticker};
+use crate::match_cache::MatchCache;
 use crate::photos::{AddResult, PhotoId, PhotoInfo, Problem};
 use crate::session::{Area, Draft, SavedOrigin, Session};
 use crate::{AppError, DataDirs, OutputRule, Result, Settings, load_fraction};
 
 mod board;
+mod find;
 mod remove;
 mod saved;
 mod step3;
 mod strip;
 
+pub use find::{FindReport, GuessFn, ROUND_CAP};
 pub use remove::{Done, Failed, LeftOut, OutputCheck, PREVIEW_LONG_SIDE, RemoveReport};
 pub use saved::{SavedInfo, default_watermark_name};
 pub use step3::{AreaStatus, GroupInfo, GroupsState, MatchSummary, PhotoState};
@@ -93,6 +109,12 @@ pub struct AppCore {
     /// Models of the current engine whose move to the processor was announced
     /// ([`ProgressEvent::FellBackToProcessor`]).
     announced: Mutex<HashSet<ModelKind>>,
+    /// Photos prepared for matching, for every drawing and round of the finding.
+    match_cache: Mutex<MatchCache>,
+    /// The profile finding takes instead of the machine's (tests and timings).
+    find_profile: Mutex<Option<FindProfile>>,
+    /// The longest the finding held the session lock, in nanoseconds (tests).
+    longest_hold: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -140,6 +162,9 @@ impl AppCore {
             session: Mutex::new(Session::default()),
             images: ImageCache::new(),
             announced: Mutex::new(HashSet::new()),
+            match_cache: Mutex::new(MatchCache::default()),
+            find_profile: Mutex::new(None),
+            longest_hold: AtomicU64::new(0),
         })
     }
 
@@ -287,6 +312,7 @@ impl AppCore {
         }
         drop(s);
         self.images.remove(id);
+        lock(&self.match_cache).forget(id);
         Ok(())
     }
 
@@ -295,6 +321,7 @@ impl AppCore {
         let _job = self.jobs.start()?;
         self.session().clear();
         self.images.clear();
+        lock(&self.match_cache).clear();
         Ok(())
     }
 

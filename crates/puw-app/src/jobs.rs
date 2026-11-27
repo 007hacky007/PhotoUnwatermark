@@ -63,6 +63,22 @@ pub enum ProgressEvent {
     FellBackToProcessor {
         reason: String,
     },
+    /// Finding the groups in the background: `groups` and `left` (new photos in no group yet)
+    /// are the board at `revision`, the board's revision after the change this event reports.
+    Finding {
+        fraction: f32,
+        groups: Vec<GroupCount>,
+        left: u32,
+        revision: u64,
+    },
+}
+
+/// A group and how many photos it holds, for the live line of the finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupCount {
+    pub number: u32,
+    pub photos: u32,
 }
 
 /// Where a job sends its progress. It may be called from more than one thread, but never from
@@ -98,6 +114,8 @@ const EARLY_CANCELS: usize = 32;
 struct Running {
     cancel: Arc<AtomicBool>,
     ticket: Option<u64>,
+    /// The finding, which runs in the background: other jobs get [`AppError::FindingRuns`].
+    background: bool,
 }
 
 #[derive(Debug, Default)]
@@ -109,7 +127,8 @@ struct SlotState {
 }
 
 /// The one place a long job may run. The lock is held only to start, cancel or end a job (and
-/// while waiting for a cancelled one to end).
+/// while waiting for a cancelled one to end). The finding holds it too, as a background job
+/// ([`JobSlot::start_background`]); plain calls never touch it.
 #[derive(Debug, Default)]
 pub(crate) struct JobSlot {
     state: Mutex<SlotState>,
@@ -126,8 +145,19 @@ impl JobSlot {
     /// Starts a job with the ticket of this call ([`with_ticket`]). While a cancelled job is
     /// still finishing it waits for that job's end; while one runs that was not cancelled it
     /// fails with [`AppError::Busy`]. A ticket that was cancelled before its job started gives
-    /// [`Error::Cancelled`].
+    /// [`Error::Cancelled`]. While the finding runs (not cancelled) it fails with
+    /// [`AppError::FindingRuns`] instead.
     pub fn start(&self) -> Result<Job<'_>> {
+        self.start_as(false)
+    }
+
+    /// Starts the finding, the job that runs in the background: like [`JobSlot::start`], and
+    /// while it runs every other job fails with [`AppError::FindingRuns`].
+    pub fn start_background(&self) -> Result<Job<'_>> {
+        self.start_as(true)
+    }
+
+    fn start_as(&self, background: bool) -> Result<Job<'_>> {
         let ticket = TICKET.with(Cell::get);
         let mut state = lock(&self.state);
         loop {
@@ -145,6 +175,7 @@ impl JobSlot {
                         .wait(state)
                         .unwrap_or_else(PoisonError::into_inner);
                 }
+                Some(r) if r.background => return Err(AppError::FindingRuns),
                 Some(_) => return Err(AppError::Busy),
             }
         }
@@ -152,6 +183,7 @@ impl JobSlot {
         state.current = Some(Running {
             cancel: cancel.clone(),
             ticket,
+            background,
         });
         Ok(Job { slot: self, cancel })
     }
@@ -200,6 +232,35 @@ impl Drop for Job<'_> {
     }
 }
 
+/// Runs `one` on every item on a pool of half the cores (all on this thread when no pool can be
+/// made), stopping at the first error. After each item that went well `done` gets the number
+/// finished so far; it runs under a counter lock of its own, so those calls come one at a time
+/// with the number growing. The caller holds no lock of its own while this runs, so `done` may
+/// lock the session (and send events after releasing it).
+pub(crate) fn on_half_the_cores<T: Sync>(
+    items: &[T],
+    one: impl Fn(&T) -> Result<()> + Sync,
+    done: impl Fn(u32) + Sync,
+) -> Result<()> {
+    use rayon::prelude::*;
+    let count = Mutex::new(0u32);
+    let each = |item: &T| -> Result<()> {
+        one(item)?;
+        let mut count = lock(&count);
+        *count += 1;
+        done(*count);
+        Ok(())
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) / 2;
+    match rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build()
+    {
+        Ok(pool) => pool.install(|| items.par_iter().try_for_each(each)),
+        Err(_) => items.iter().try_for_each(each),
+    }
+}
+
 /// How often a model load reports its estimated progress.
 pub(crate) const TICK: Duration = Duration::from_millis(200);
 
@@ -232,6 +293,47 @@ mod tests {
         drop(job);
         let job = slot.start().unwrap();
         assert!(job.check().is_ok());
+    }
+
+    #[test]
+    fn background_lane_refuses_other_jobs_with_finding_runs() {
+        let slot = JobSlot::default();
+        let finding = slot.start_background().unwrap();
+        assert!(matches!(slot.start(), Err(AppError::FindingRuns)));
+        assert!(matches!(
+            slot.start_background(),
+            Err(AppError::FindingRuns)
+        ));
+        drop(finding);
+        // A plain job makes the finding wait like any other job.
+        let job = slot.start().unwrap();
+        assert!(matches!(slot.start_background(), Err(AppError::Busy)));
+        drop(job);
+        // Stop by ticket reaches the finding as any job.
+        let finding = with_ticket(Some(9), || slot.start_background()).unwrap();
+        slot.cancel_ticket(9);
+        assert!(matches!(
+            finding.check(),
+            Err(AppError::Core(Error::Cancelled))
+        ));
+        drop(finding);
+        assert!(slot.start().is_ok());
+    }
+
+    #[test]
+    fn pool_counts_one_at_a_time() {
+        let items: Vec<u32> = (0..40).collect();
+        let seen = Mutex::new(Vec::new());
+        on_half_the_cores(&items, |_| Ok(()), |n| lock(&seen).push(n)).unwrap();
+        assert_eq!(*lock(&seen), (1..=40).collect::<Vec<u32>>());
+        let failed = on_half_the_cores(
+            &items,
+            |&i| {
+                if i == 7 { Err(AppError::Busy) } else { Ok(()) }
+            },
+            |_| {},
+        );
+        assert!(matches!(failed, Err(AppError::Busy)));
     }
 
     #[test]
@@ -324,5 +426,19 @@ mod tests {
         .unwrap();
         assert!(json.contains(r#""phase":"removing""#) && json.contains("photoFraction"));
         assert!(json.contains("secondsLeft"));
+        let json = serde_json::to_string(&ProgressEvent::Finding {
+            fraction: 0.5,
+            groups: vec![GroupCount {
+                number: 1,
+                photos: 3,
+            }],
+            left: 2,
+            revision: 7,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            r#"{"phase":"finding","fraction":0.5,"groups":[{"number":1,"photos":3}],"left":2,"revision":7}"#
+        );
     }
 }
