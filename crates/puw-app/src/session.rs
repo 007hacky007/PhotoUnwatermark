@@ -19,124 +19,7 @@ pub(crate) struct Draft {
     pub bytes: Vec<u8>,
 }
 
-/// A binary area of a photo, kept as its bounding box and one bit per pixel inside it, so a
-/// watermark-sized area of a 36 MP photo takes kilobytes, not the 36 MB of a full-size [`Mask`].
-/// An empty area keeps no pixels at all. Expanded only when needed ([`Area::resized`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Area {
-    /// Size of the photo (upright pixels).
-    w: u32,
-    h: u32,
-    /// The bounding box: top-left corner and size; zero size when the area is empty.
-    x: u32,
-    y: u32,
-    bw: u32,
-    bh: u32,
-    /// Row by row, `bw.div_ceil(8)` bytes per row; bit `i % 8` of byte `i / 8` is pixel `x + i`.
-    bits: Vec<u8>,
-}
-
-impl Area {
-    /// The area of the non-zero pixels of `full`.
-    pub fn from_mask(full: &Mask) -> Area {
-        let (w, h) = full.dimensions();
-        let Some(r) = puw_core::mask::bbox(full) else {
-            return Area::empty(w, h);
-        };
-        let (x, y, bw, bh) = (r.left() as u32, r.top() as u32, r.width(), r.height());
-        let stride = bw.div_ceil(8) as usize;
-        let mut bits = vec![0u8; stride * bh as usize];
-        let src = full.as_raw();
-        for (j, out) in bits.chunks_exact_mut(stride).enumerate() {
-            let start = (y as usize + j) * w as usize + x as usize;
-            for (i, &v) in src[start..start + bw as usize].iter().enumerate() {
-                if v != 0 {
-                    out[i / 8] |= 1 << (i % 8);
-                }
-            }
-        }
-        Area {
-            w,
-            h,
-            x,
-            y,
-            bw,
-            bh,
-            bits,
-        }
-    }
-
-    /// No area on a photo of `w` x `h`.
-    pub fn empty(w: u32, h: u32) -> Area {
-        Area {
-            w,
-            h,
-            x: 0,
-            y: 0,
-            bw: 0,
-            bh: 0,
-            bits: Vec::new(),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.bw == 0 || self.bh == 0
-    }
-
-    /// The area at full size, 0/255.
-    pub fn to_full(&self) -> Mask {
-        self.resized(self.w, self.h)
-    }
-
-    /// The area at `tw` x `th`, 0/255: the same as [`puw_core::mask::resize_any`] of
-    /// [`Area::to_full`] (a target pixel is set when any covered photo pixel overlaps it), but
-    /// without making the full-size mask.
-    pub fn resized(&self, tw: u32, th: u32) -> Mask {
-        let mut out = Mask::new(tw, th);
-        if self.is_empty() || tw == 0 || th == 0 {
-            return out;
-        }
-        // Target pixels [t0, t1] overlapped by photo pixel `s` of `n`, mapped onto `t` pixels.
-        let span = |s: u32, n: u32, t: u32| -> (usize, usize) {
-            let (s, n, t) = (u64::from(s), u64::from(n), u64::from(t));
-            let t0 = s * t / n;
-            let t1 = ((s + 1) * t).div_ceil(n) - 1;
-            (t0 as usize, t1 as usize)
-        };
-        let cols: Vec<(usize, usize)> =
-            (0..self.bw).map(|i| span(self.x + i, self.w, tw)).collect();
-        let stride = self.bw.div_ceil(8) as usize;
-        let tw = tw as usize;
-        let mut row = vec![false; tw];
-        let dst: &mut [u8] = &mut out;
-        for (j, line) in self.bits.chunks_exact(stride).enumerate() {
-            if line.iter().all(|&b| b == 0) {
-                continue;
-            }
-            row.fill(false);
-            for (i, &(t0, t1)) in cols.iter().enumerate() {
-                if line[i / 8] & (1 << (i % 8)) != 0 {
-                    row[t0..=t1].fill(true);
-                }
-            }
-            let (ty0, ty1) = span(self.y + j as u32, self.h, th);
-            for ty in ty0..=ty1 {
-                for (d, &r) in dst[ty * tw..(ty + 1) * tw].iter_mut().zip(&row) {
-                    if r {
-                        *d = 255;
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    /// Bytes this area takes in memory.
-    #[cfg(test)]
-    pub fn stored_bytes(&self) -> usize {
-        std::mem::size_of::<Area>() + self.bits.capacity()
-    }
-}
+pub(crate) use crate::area::Area;
 
 /// Where a group's watermark was found on a photo (an empty area for `NotFound`).
 #[derive(Debug, Clone)]
@@ -779,7 +662,6 @@ impl Session {
 mod tests {
     use super::*;
     use puw_core::MatchBasis;
-    use puw_core::mask::{binarize, resize_any};
 
     /// A `w` x `h` mask with a speckled block, the same for the same `seed`.
     fn speckles(w: u32, h: u32, seed: u32) -> Mask {
@@ -941,27 +823,6 @@ mod tests {
             assert!(d.matched.is_none() && d.own.is_none() && d.group.is_none());
             assert!(!d.included && !d.reviewed);
         }
-    }
-
-    #[test]
-    fn area_resizes_like_the_full_mask() {
-        for (w, h, seed) in [(37, 23, 1), (100, 61, 2), (13, 77, 3), (64, 64, 4)] {
-            let full = speckles(w, h, seed);
-            let area = Area::from_mask(&full);
-            assert!(!area.is_empty());
-            assert_eq!(area.to_full(), binarize(&full), "{w}x{h}");
-            for (tw, th) in [(w / 3, h / 2), (w * 2 + 1, h * 3), (5, 9), (1, 1)] {
-                assert_eq!(
-                    area.resized(tw, th),
-                    resize_any(&full, tw, th),
-                    "{w}x{h} -> {tw}x{th}"
-                );
-            }
-        }
-        let none = Area::from_mask(&Mask::new(30, 20));
-        assert!(none.is_empty());
-        assert_eq!(none.resized(7, 5), Mask::new(7, 5));
-        assert_eq!(none.stored_bytes(), std::mem::size_of::<Area>());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! App logic for PhotoUnwatermark, free of any UI toolkit.
 
+mod area;
 pub mod core;
 pub mod device;
 pub mod download;
@@ -13,6 +14,7 @@ pub mod paths;
 pub mod photos;
 mod session;
 pub mod settings;
+pub mod spot;
 
 pub use crate::core::{
     AppCore, AreaStatus, DetectOutcome, Done, Failed, GroupInfo, GroupsState, LeftOut,
@@ -25,6 +27,7 @@ pub use jobs::{Events, LoadPurpose, ProgressEvent, with_ticket};
 pub use messages::{AppError, UserError, user_message};
 pub use paths::DataDirs;
 pub use settings::{Detail, OutputRule, Settings};
+pub use spot::Spot;
 
 /// `Result` with [`AppError`].
 pub type Result<T> = std::result::Result<T, AppError>;
