@@ -274,6 +274,25 @@ describe('Board while finding runs', () => {
     await call.finish();
   });
 
+  it('nextWaitsForTheBoardAfterFinding', async () => {
+    const call = runFinding();
+    await showBoard(second({ stillLooking: [], finding: false }));
+    call.emit(found([{ number: 1, photos: 3 }], 0, 1));
+    await settle(300);
+    expect(button(copy.board.next).disabled).toBe(true);
+    // The fresh load is slow; the stale board shows no "?".
+    let answer: (s: BoardState) => void = () => {};
+    boardState.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    await call.finish();
+    expect(button(copy.board.next).disabled).toBe(true);
+    await settle(300);
+    expect(button(copy.board.next).disabled).toBe(true);
+    answer(second({ unsure: 1, finding: false, stillLooking: [], revision: 5 }));
+    await settle();
+    expect(button(copy.board.next).disabled).toBe(true);
+    expect(screen.getByText(copy.board.needLook(1))).toBeTruthy();
+  });
+
   it('noBannedWordsRendered', async () => {
     const call = runFinding();
     const { container } = await showBoard();

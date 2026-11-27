@@ -58,7 +58,13 @@
     return s.notGrouped.includes(id) || s.groups.some((g) => g.photos.some((p) => p.id === id));
   }
 
-  function apply(s: BoardState) {
+  /** After finding ends, Next waits for a board loaded after the end (load number `freshFrom` or later). */
+  let awaitingEnd = $state(false);
+  let freshFrom = 0;
+  let wasRunning = false;
+
+  function apply(s: BoardState, seq: number) {
+    if (seq >= freshFrom) awaitingEnd = false;
     const found = arrivals(board, s);
     const first = board === null;
     board = s;
@@ -97,8 +103,13 @@
 
   // Every finding event with a newer revision, and the end of the call, change the board.
   $effect(() => {
+    const running = finding.running;
     refresher.want(finding.revision);
-    void finding.running;
+    if (wasRunning && !running) {
+      awaitingEnd = true;
+      freshFrom = refresher.now();
+    }
+    wasRunning = running;
   });
 
   function messageFor(slot: 'move' | 'undo' | null, e: unknown, fallback: string) {
@@ -232,7 +243,7 @@
   const noDrawing = $derived(board?.noDrawing ?? []);
   const unsure = $derived(board?.unsure ?? 0);
   const waiting = $derived(finding.running);
-  const nextBlocked = $derived(waiting || unsure > 0 || noDrawing.length > 0);
+  const nextBlocked = $derived(board === null || awaitingEnd || waiting || unsure > 0 || noDrawing.length > 0);
 </script>
 
 <svelte:window onpointermove={pointerMove} onpointerup={pointerUp} onpointercancel={pointerCancel} />

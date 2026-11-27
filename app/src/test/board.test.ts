@@ -267,3 +267,25 @@ describe('Board rows', () => {
     assertPlainText(container);
   });
 });
+
+describe('Board Next gate', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    resetFinding();
+    vi.mocked(api.imageUrl).mockImplementation((route, id) => `puw://${route}/${id}`);
+    listPhotos.mockResolvedValue([]);
+  });
+
+  it('nextWaitsForTheFirstBoard', async () => {
+    let fail: (e: unknown) => void = () => {};
+    boardState.mockImplementation(() => new Promise((_, reject) => (fail = reject)));
+    const wizard = createWizard();
+    wizard.go('board');
+    render(Board, { wizard });
+    const next = screen.getByRole('button', { name: copy.board.next }) as HTMLButtonElement;
+    expect(next.disabled).toBe(true);
+    fail(new Error('no'));
+    await screen.findByText(copy.board.loadFailed);
+    expect(next.disabled).toBe(true);
+  });
+});

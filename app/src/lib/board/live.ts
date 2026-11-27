@@ -26,7 +26,7 @@ export function arrivals(prev: BoardState | null, next: BoardState): { groups: n
  */
 export class Refresher {
   #load: () => Promise<BoardState>;
-  #apply: (s: BoardState) => void;
+  #apply: (s: BoardState, seq: number) => void;
   #wait: number;
   #lastStart = -Infinity;
   #timer: ReturnType<typeof setTimeout> | null = null;
@@ -34,7 +34,7 @@ export class Refresher {
   #applied = 0;
   #stopped = false;
 
-  constructor(load: () => Promise<BoardState>, apply: (s: BoardState) => void, wait = REFRESH_MS) {
+  constructor(load: () => Promise<BoardState>, apply: (s: BoardState, seq: number) => void, wait = REFRESH_MS) {
     this.#load = load;
     this.#apply = apply;
     this.#wait = wait;
@@ -55,21 +55,22 @@ export class Refresher {
     }
   }
 
-  /** Loads at once, whatever the wait. */
-  now(): void {
-    if (this.#stopped) return;
+  /** Loads at once, whatever the wait. Returns the number of this load; `apply` gets the number of the load it answers. */
+  now(): number {
+    if (this.#stopped) return this.#started;
     this.#lastStart = Date.now();
     const seq = ++this.#started;
     this.#load().then(
       (state) => {
         if (this.#stopped || seq < this.#applied) return;
         this.#applied = seq;
-        this.#apply(state);
+        this.#apply(state, seq);
       },
       () => {
         // The caller of `load` reports a failure; a missed refresh is made up by the next.
       },
     );
+    return seq;
   }
 
   /** No more loads, and no answer is applied. */
