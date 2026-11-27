@@ -38,7 +38,7 @@ pub(crate) struct Frame {
 /// The saved watermark a group was started from.
 #[derive(Debug, Clone)]
 pub(crate) struct SavedFrom {
-    // Set by finding; read when the group is saved (the saving task).
+    /// Not read: saving an edited group makes a new saved watermark and leaves this one.
     #[allow(dead_code)]
     pub id: String,
     pub name: String,
@@ -49,8 +49,6 @@ pub(crate) struct SavedFrom {
 /// saved watermark used as it is, `on` is `None` and `spot` the identity.
 #[derive(Debug, Clone)]
 pub(crate) struct Learned {
-    // Set by finding; read when the group's picture is made (the saving task).
-    #[allow(dead_code)]
     pub on: Option<PhotoId>,
     pub spot: Spot,
     pub template: Arc<WatermarkTemplate>,
@@ -72,6 +70,26 @@ impl Group {
     pub fn edit_size(&self) -> (u32, u32) {
         edit_size(self.frame.size.0, self.frame.size.1)
     }
+
+    /// The map from this group's shape (at the frame's edit size) to a photo's native pixels,
+    /// given the photo's spot: the frame's edit pixels to its native pixels, then the spot.
+    pub fn to_photo(&self, spot: &Spot) -> Spot {
+        let ((fw, fh), (ew, eh)) = (self.frame.size, self.edit_size());
+        Spot::scale(fw as f32 / ew.max(1) as f32, fh as f32 / eh.max(1) as f32).then(spot)
+    }
+}
+
+/// A picked photo the cleaning works on: where to read it and where its group's shape lands.
+#[derive(Debug, Clone)]
+pub(crate) struct CleanItem {
+    pub id: PhotoId,
+    pub path: PathBuf,
+    pub name: String,
+    /// The photo's native upright size.
+    pub size: (u32, u32),
+    pub shape: Arc<Area>,
+    /// From the shape's pixels (the frame's edit size) to the photo's native pixels.
+    pub to_photo: Spot,
 }
 
 /// A photo in a group.
@@ -751,6 +769,42 @@ impl Board {
             }
         }
         self.bump();
+    }
+
+    /// The picked members of every group, in list order, ready to clean. `NotReady` while a
+    /// member has a "?" or a group with photos has no drawing.
+    pub fn cleaning(&self, photos: &PhotoList) -> Result<Vec<CleanItem>> {
+        let mut items = Vec::new();
+        for info in photos.infos() {
+            if info.problem.is_some() {
+                continue;
+            }
+            let Some((m, g)) = self
+                .members
+                .get(&info.id)
+                .and_then(|m| Some((m, self.groups.iter().find(|g| g.number == m.group)?)))
+            else {
+                continue;
+            };
+            if m.unsure || g.shape.is_empty() {
+                return Err(crate::AppError::NotReady);
+            }
+            if self.unpicked.contains(&info.id) {
+                continue;
+            }
+            let Some(entry) = photos.get(info.id) else {
+                continue;
+            };
+            items.push(CleanItem {
+                id: info.id,
+                path: entry.path.clone(),
+                name: info.name.clone(),
+                size: (info.width, info.height),
+                shape: g.shape.clone(),
+                to_photo: g.to_photo(&m.spot),
+            });
+        }
+        Ok(items)
     }
 
     /// Takes photo `id` out of the board (it left the list). A frame photo's path stays in its

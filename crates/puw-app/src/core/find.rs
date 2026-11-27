@@ -886,7 +886,7 @@ impl AppCore {
     /// shape stays the one it was learned from: the frame photo with the shape at its spot, or
     /// for a group whose frame photo is not in it, its best-scoring photo. `None` when the
     /// group has no drawing or no photo to learn it on.
-    fn learned_of(&self, job: &Job, n: u32) -> Result<Option<Learned>> {
+    pub(super) fn learned_of(&self, job: &Job, n: u32) -> Result<Option<Learned>> {
         enum Have {
             Nothing,
             Learned(Learned),

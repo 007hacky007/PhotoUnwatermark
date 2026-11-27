@@ -13,11 +13,11 @@ use serde::Serialize;
 
 use super::{AppCore, AreaStatus, lock, no_photo, not_found};
 use crate::images::{self, jpeg};
-use crate::jobs::{Events, LoadPurpose, ProgressEvent};
+use crate::jobs::{Events, Job, LoadPurpose, ProgressEvent};
 use crate::output::{output_dirs, remove_stale_partials};
 use crate::photos::{PhotoId, Problem};
 use crate::session::{Area, Made};
-use crate::{AppError, Eta, OutputRule, Result, user_message};
+use crate::{AppError, Detail, Eta, OutputRule, Result, user_message};
 
 /// Long side, in pixels, that a preview is worked at.
 pub const PREVIEW_LONG_SIDE: u32 = 1024;
@@ -315,16 +315,34 @@ impl AppCore {
         if todo.is_empty() && finished.is_empty() {
             return Err(AppError::NothingToRemove);
         }
+        let report = RemoveReport {
+            done: finished,
+            failed: unreadable,
+            left_out,
+            cancelled: false,
+        };
         if todo.is_empty() {
-            return Ok(RemoveReport {
-                done: finished,
-                failed: unreadable,
-                left_out,
-                cancelled: false,
-            });
+            return Ok(report);
         }
+        self.work_through(&job, ev, &rule, detail, todo, report)
+    }
+
+    /// The photos of a run after the checks: makes sure the output folders can be written
+    /// (`NoWritableOutput` before any photo is read), deletes the half-written files other
+    /// processes left there, loads the remover and works through `todo` in order, adding to
+    /// `report` (which already holds the photos finished by an earlier run). Shared by
+    /// [`AppCore::remove`] and [`AppCore::clean`].
+    fn work_through(
+        &self,
+        job: &Job,
+        ev: Events,
+        rule: &OutputRule,
+        detail: Detail,
+        todo: Vec<Todo>,
+        mut report: RemoveReport,
+    ) -> Result<RemoveReport> {
         let paths: Vec<PathBuf> = todo.iter().map(|t| t.path.clone()).collect();
-        let dirs = output_dirs(&paths, &rule).map_err(|_| AppError::NoWritableOutput)?;
+        let dirs = output_dirs(&paths, rule).map_err(|_| AppError::NoWritableOutput)?;
         let mut cleaned: Vec<&PathBuf> = dirs.values().collect();
         cleaned.sort();
         cleaned.dedup();
@@ -332,13 +350,7 @@ impl AppCore {
             remove_stale_partials(dir);
         }
 
-        let mut report = RemoveReport {
-            done: finished,
-            failed: unreadable,
-            left_out,
-            cancelled: false,
-        };
-        let engine = match self.ensure_models_in(&job, &[ModelKind::Lama], LoadPurpose::Remover, ev)
+        let engine = match self.ensure_models_in(job, &[ModelKind::Lama], LoadPurpose::Remover, ev)
         {
             Err(e) if is_cancelled(&e) => {
                 report.cancelled = true;
@@ -396,7 +408,9 @@ impl AppCore {
             self.announce_fallback(&engine, ev);
             match result {
                 Ok(saved) => {
-                    if let Some(d) = self.session().data.get_mut(&t.id) {
+                    {
+                        let mut s = self.session();
+                        let d = s.data.entry(t.id).or_default();
                         d.result = Some(saved.clone());
                         d.result_made = Some(Made {
                             area: t.area.clone(),
@@ -434,6 +448,69 @@ impl AppCore {
             });
         }
         Ok(report)
+    }
+
+    /// Cleans the picked members of every group of the board (see [`AppCore::find_groups`]),
+    /// one photo at a time, in list order, and saves the results in the output folders (the
+    /// originals are never written). Each photo's area is its group's shape drawn at the
+    /// photo's spot, at the photo's native size and clipped to it (a drawing partly outside
+    /// the photo is cleaned where it lies on it).
+    ///
+    /// Output, progress, stopping, the processor fallback and re-runs are those of
+    /// [`AppCore::remove`]; a photo whose earlier result was made from an equal area (by
+    /// value: the warped native area, which also fixes the photo's size), the same output rule
+    /// and the same detail is not cleaned again, and is listed in [`RemoveReport::done`] with
+    /// that result. Changing a group's shape or one photo's spot makes exactly the photos it
+    /// touches run again.
+    ///
+    /// It is a job: [`AppError::FindingRuns`] while finding runs. [`AppError::NotReady`]
+    /// while a member has a "?" or a group with photos has no drawing,
+    /// [`AppError::NothingToRemove`] when nothing is picked, [`AppError::NoWritableOutput`]
+    /// when an output folder cannot be written, each before any photo is read.
+    /// [`RemoveReport::left_out`] is empty, and [`RemoveReport::failed`] lists only photos
+    /// that failed during this run (photos that are not picked, in no group or unreadable
+    /// from the start are not failures).
+    pub fn clean(&self, ev: Events) -> Result<RemoveReport> {
+        let job = self.jobs.start()?;
+        let rule = self.output_rule();
+        let detail = self.settings().detail;
+        let items = {
+            let s = self.session();
+            s.board.cleaning(&s.photos)?
+        };
+        if items.is_empty() {
+            return Err(AppError::NothingToRemove);
+        }
+        // The areas are drawn here, without the session: each is made at the photo's size.
+        let mut report = RemoveReport::default();
+        let mut todo = Vec::new();
+        for item in items {
+            let (w, h) = item.size;
+            let area = Arc::new(item.shape.warp(&item.to_photo, w, h));
+            let finished = {
+                let s = self.session();
+                s.data.get(&item.id).and_then(|d| {
+                    let (out, made) = (d.result.as_ref()?, d.result_made.as_ref()?);
+                    (made.same(&area, &rule, detail) && out.is_file()).then(|| out.clone())
+                })
+            };
+            match finished {
+                Some(out) => report.done.push(Done {
+                    id: item.id,
+                    output: out.to_string_lossy().into_owned(),
+                }),
+                None => todo.push(Todo {
+                    id: item.id,
+                    path: item.path,
+                    name: item.name,
+                    area,
+                }),
+            }
+        }
+        if todo.is_empty() {
+            return Ok(report);
+        }
+        self.work_through(&job, ev, &rule, detail, todo, report)
     }
 
     /// The photo `id` as it was (JPEG at edit size), for the before/after view.

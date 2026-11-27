@@ -502,3 +502,42 @@ fn an_emptied_group_gets_no_more_photos() {
     assert!(m.fixed.iter().all(|&id| group_of(&b, id) != Some(g)));
     assert_counts(core);
 }
+
+#[test]
+fn clean_save_group_and_saved_shape_wait_while_finding() {
+    let f = fixture(None);
+    let dir = tempfile::tempdir().unwrap();
+    let m = mixed_set(&f.core, dir.path());
+    let core = &f.core;
+    // The run after the finding must not write next to the synthetic photos.
+    let out = tempfile::tempdir().unwrap();
+    core.set_output_override(Some(out.path().to_path_buf()));
+    let (g, on_hold, release) = gate();
+    let calls = Calls::default();
+    let truth = truth_guess(&calls);
+    let guess = |id: u32, photo: &LoadedPhoto, layers: &SetLayers| {
+        g.wait_if(id, true);
+        truth(id, photo, layers)
+    };
+    let refused = |r: Result<(), AppError>| {
+        assert!(matches!(r, Err(AppError::FindingRuns)), "{r:?}");
+    };
+    std::thread::scope(|s| {
+        let finding = s.spawn(|| core.find_groups_with(&noop, &guess));
+        on_hold.recv_timeout(Duration::from_secs(60)).unwrap();
+        refused(core.clean(&noop).map(|_| ()));
+        refused(core.save_group(1, "x").map(|_| ()));
+        refused(core.saved_shape("x").map(|_| ()));
+        // The pictures are plain calls: they answer.
+        assert!(core.board_image(m.fixed[0]).is_ok());
+        assert!(!matches!(core.shape_picture(1), Err(AppError::FindingRuns)));
+        release.send(()).unwrap();
+        finding.join().unwrap().unwrap();
+    });
+    assert!(!matches!(core.clean(&noop), Err(AppError::FindingRuns)));
+    assert!(!matches!(
+        core.save_group(1, "x"),
+        Err(AppError::FindingRuns)
+    ));
+    assert!(!matches!(core.saved_shape("x"), Err(AppError::FindingRuns)));
+}

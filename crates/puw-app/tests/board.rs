@@ -493,3 +493,366 @@ fn finding_flag_shows_new_photos_as_still_looking() {
     assert!(b.still_looking.is_empty() && !b.finding);
     assert_eq!(b.not_grouped, ids);
 }
+
+// ---- Cleaning, saving and the board's pictures (Task 6) ----
+
+use std::sync::atomic::AtomicBool;
+
+use common::synth_truth;
+use puw_app::AppError;
+use puw_core::{Library, MatchStatus};
+
+/// `group`'s shape: the ground truth of fixed photo `name`.
+fn truth_shape(core: &AppCore, group: u32, name: &str) {
+    let t = synth_truth("fixed", name);
+    core.put_shape(group, t.width(), t.height(), t.into_raw())
+        .unwrap();
+}
+
+fn mean_diff(a: &image::RgbImage, b: &image::RgbImage, x0: u32, y0: u32, x1: u32, y1: u32) -> f64 {
+    let (mut sum, mut n) = (0u64, 0u64);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (p, q) = (a.get_pixel(x, y).0, b.get_pixel(x, y).0);
+            sum += (0..3).map(|c| u64::from(p[c].abs_diff(q[c]))).sum::<u64>();
+            n += 3;
+        }
+    }
+    sum as f64 / n as f64
+}
+
+#[test]
+fn clean_waits_for_unsure_and_drawings() {
+    let f = fixture(None);
+    let out = tempfile::tempdir().unwrap();
+    f.core.set_output_override(Some(out.path().to_path_buf()));
+    let ids = fixed(&f.core);
+    // No models here: a run that gets as far as the remover has passed every check.
+    let ready =
+        |r: puw_app::Result<puw_app::RemoveReport>| matches!(r, Err(AppError::MissingModels(_)));
+    // Nothing on the board.
+    assert!(matches!(
+        f.core.clean(&|_| {}),
+        Err(AppError::NothingToRemove)
+    ));
+    let n = new_group(&f.core, &ids[..2]);
+    // A "?" and no drawing.
+    assert!(matches!(f.core.clean(&|_| {}), Err(AppError::NotReady)));
+    rect_shape(&f.core, n);
+    assert!(matches!(f.core.clean(&|_| {}), Err(AppError::NotReady)));
+    // The person looked at it.
+    f.core.show_photo(ids[1]).unwrap();
+    assert!(ready(f.core.clean(&|_| {})));
+    // A drawing taken away blocks again.
+    f.core
+        .put_shape(n, 1536, 1024, vec![0; 1536 * 1024])
+        .unwrap();
+    assert!(matches!(f.core.clean(&|_| {}), Err(AppError::NotReady)));
+    rect_shape(&f.core, n);
+    // A yellow check never blocks, and is cleaned: with the frame photo unpicked it is the
+    // only photo left to clean, and with it unpicked too there is nothing.
+    f.core.place_for_tests(ids[2], n, Spot::IDENTITY, true);
+    assert!(photo(&f.core, ids[2]).unwrap().1.likely);
+    f.core.set_picked(&[ids[0], ids[1]], false).unwrap();
+    assert!(ready(f.core.clean(&|_| {})));
+    f.core.set_picked(&[ids[2]], false).unwrap();
+    assert!(matches!(
+        f.core.clean(&|_| {}),
+        Err(AppError::NothingToRemove)
+    ));
+}
+
+#[test]
+fn save_group_rules() {
+    let f = fixture(None);
+    let ids = fixed(&f.core);
+    assert!(matches!(
+        f.core.save_group(9, "x"),
+        Err(AppError::NothingToRemove)
+    ));
+    let n = new_group(&f.core, &ids[..2]);
+    // Empty shape.
+    assert!(matches!(
+        f.core.save_group(n, "x"),
+        Err(AppError::NothingToRemove)
+    ));
+    truth_shape(&f.core, n, "00");
+    assert!(f.core.save_group(n, " ").is_err());
+    assert!(f.core.list_saved().unwrap().is_empty());
+    let saved = f.core.save_group(n, "Studio").unwrap();
+    let list = f.core.list_saved().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        (list[0].id.as_str(), list[0].name.as_str()),
+        (saved.as_str(), "Studio")
+    );
+    assert_eq!((list[0].width, list[0].height), (1536, 1024));
+    let png = f.core.saved_thumbnail(&saved).unwrap();
+    let thumb = image::load_from_memory(&png).unwrap().to_rgb8();
+    assert!(thumb.width().max(thumb.height()) <= 256);
+    let reddish = thumb
+        .pixels()
+        .filter(|p| i32::from(p.0[0]) - i32::from(p.0[1]) > 40)
+        .count();
+    assert!(reddish > 100, "{reddish} tinted pixels");
+
+    // The saved template finds the watermark on another photo of the set.
+    let template = Library::open(&f.dirs.watermarks).unwrap().list().unwrap()[0]
+        .template
+        .clone();
+    let other = image::open(common::synth("fixed").join("marked").join("03.png"))
+        .unwrap()
+        .to_rgb8();
+    let r = puw_core::find_until(&template, &other, &AtomicBool::new(false));
+    assert_eq!(r.status, MatchStatus::Found, "{r:?}");
+    // The board did not change.
+    assert_counts(&f.core);
+}
+
+#[test]
+fn an_edited_saved_group_saves_as_a_new_one() {
+    let f = fixture(None);
+    let dir = tempfile::tempdir().unwrap();
+    let logos = common::logo_photos(dir.path(), 4);
+    let img = image::open(&logos[0].0).unwrap().to_rgb8();
+    let t = puw_core::build_template(&img, &logos[0].1);
+    let old = puw_core::SavedWatermark::new("Studio logo", t, Vec::new());
+    Library::open(&f.dirs.watermarks)
+        .unwrap()
+        .save(&old)
+        .unwrap();
+    let paths: Vec<PathBuf> = logos.iter().map(|l| l.0.clone()).collect();
+    let ids: Vec<u32> = f
+        .core
+        .add_paths(&paths)
+        .unwrap()
+        .added
+        .iter()
+        .map(|p| p.id)
+        .collect();
+    let calls = common::Calls::default();
+    f.core
+        .find_groups_with(&common::noop, &common::truth_guess(&calls))
+        .unwrap();
+    let b = f.core.board();
+    let g = &b.groups[0];
+    assert_eq!(g.saved_name.as_deref(), Some("Studio logo"), "{b:?}");
+    assert!(!g.edited && !g.can_save);
+    assert_eq!(g.photos.len(), ids.len());
+    // Not edited: already saved.
+    assert!(matches!(
+        f.core.save_group(g.number, "Again"),
+        Err(AppError::NothingToRemove)
+    ));
+    // Edited: the left part of the shape is taken away.
+    let n = g.number;
+    let (w, h) = (g.frame.width, g.frame.height);
+    let mut shape = f.core.group_shape(n).unwrap();
+    let x_min = (0..w)
+        .find(|&x| (0..h).any(|y| shape[(y * w + x) as usize] != 0))
+        .unwrap();
+    for y in 0..h {
+        for x in x_min..x_min + 12 {
+            shape[(y * w + x) as usize] = 0;
+        }
+    }
+    f.core.put_shape(n, w, h, shape).unwrap();
+    assert!(f.core.board().groups[0].edited && f.core.board().groups[0].can_save);
+    let new = f.core.save_group(n, "Studio logo, no bar").unwrap();
+    let list = f.core.list_saved().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_ne!(new, old.id);
+    assert!(
+        list.iter()
+            .any(|s| s.id == old.id && s.name == "Studio logo")
+    );
+    assert!(list.iter().any(|s| s.id == new));
+}
+
+#[test]
+fn board_image_shows_the_drawing() {
+    let f = fixture(None);
+    let ids = fixed(&f.core);
+    let n = new_group(&f.core, &ids[..2]);
+    truth_shape(&f.core, n, "00");
+    let drawn = image::load_from_memory(&f.core.board_image(ids[1]).unwrap())
+        .unwrap()
+        .to_rgb8();
+    let plain = image::load_from_memory(&f.core.board_image(ids[5]).unwrap())
+        .unwrap()
+        .to_rgb8();
+    let grid = image::load_from_memory(&f.core.grid_image(ids[1]).unwrap())
+        .unwrap()
+        .to_rgb8();
+    assert_eq!(drawn.dimensions(), plain.dimensions());
+    assert_eq!(drawn.width().max(drawn.height()), 480);
+    // The shape's bounds on the grid picture.
+    let bounds = {
+        let t = synth_truth("fixed", "00");
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+        for (x, y, p) in t.enumerate_pixels() {
+            if p.0[0] != 0 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+        let s = 480.0 / 1536.0;
+        let f = |v: u32| (v as f64 * s) as u32;
+        (f(x0), f(y0), f(x1), f(y1))
+    };
+    let (x0, y0, x1, y1) = bounds;
+    // The photos are not the same, so compare with the plain grid picture of the same photo:
+    // inside the shape's box the tint changes the picture, outside it nothing does.
+    let plain_same = {
+        // Photo 1 without a group: move it out for a moment.
+        f.core.move_photos(&ids[1..2], MoveTo::NotGrouped).unwrap();
+        let p = image::load_from_memory(&f.core.board_image(ids[1]).unwrap())
+            .unwrap()
+            .to_rgb8();
+        f.core.move_photos(&ids[1..2], MoveTo::Group(n)).unwrap();
+        p
+    };
+    assert_eq!(
+        plain_same, grid,
+        "a photo in no group is the plain grid picture"
+    );
+    let inside = mean_diff(&drawn, &plain_same, x0, y0, x1, y1);
+    assert!(inside > 20.0, "inside the shape: {inside}");
+    let (w, h) = drawn.dimensions();
+    let outside = [
+        (0, 0, w, y0.saturating_sub(8)),
+        (0, y1 + 8, w, h),
+        (0, 0, x0.saturating_sub(8), h),
+        (x1 + 8, 0, w, h),
+    ]
+    .iter()
+    .map(|&(a, b, c, d)| mean_diff(&drawn, &plain_same, a, b, c.max(a), d.max(b)))
+    .fold(0.0, f64::max);
+    assert!(outside <= 3.0, "outside the shape: {outside}");
+    // The group's picture moves with the photo's spot.
+    f.core.set_spot(n, ids[1], Spot::shift(0.0, 300.0)).unwrap();
+    let moved = image::load_from_memory(&f.core.board_image(ids[1]).unwrap())
+        .unwrap()
+        .to_rgb8();
+    assert!(mean_diff(&moved, &plain_same, x0, y0, x1, y1) < 3.0);
+    assert!(f.core.board_image(999).is_err());
+}
+
+#[test]
+fn shape_picture_is_small_png() {
+    let f = fixture(None);
+    let ids = fixed(&f.core);
+    let n = new_group(&f.core, &ids[..1]);
+    assert!(matches!(
+        f.core.shape_picture(n),
+        Err(AppError::NothingToRemove)
+    ));
+    assert!(f.core.shape_picture(9).is_err());
+    truth_shape(&f.core, n, "00");
+    let png = f.core.shape_picture(n).unwrap();
+    assert!(png.starts_with(b"\x89PNG"));
+    let img = image::load_from_memory(&png).unwrap().to_rgba8();
+    let (w, h) = img.dimensions();
+    assert!(w.max(h) <= 96 && w.max(h) >= 90, "{w}x{h}");
+    // The shape's bounds (393 x 78 in the truth): the proportions are kept.
+    assert!((w as f64 / h as f64 - 393.0 / 78.0).abs() < 0.6, "{w}x{h}");
+    let tinted = img.pixels().filter(|p| p.0[3] > 0).count();
+    let clear = img.pixels().filter(|p| p.0[3] == 0).count();
+    assert!(tinted > 50 && clear > 50, "{tinted} tinted, {clear} clear");
+    assert!(
+        img.pixels()
+            .filter(|p| p.0[3] > 0)
+            .all(|p| p.0[0] == 255 && p.0[3] <= 115)
+    );
+    // A small rectangle is not enlarged.
+    rect_shape(&f.core, n);
+    let small = image::load_from_memory(&f.core.shape_picture(n).unwrap())
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(small.dimensions(), (96, 96 * 60 / 200));
+}
+
+#[test]
+fn saved_shape_is_the_saved_drawing() {
+    let f = fixture(None);
+    let ids = fixed(&f.core);
+    let n = new_group(&f.core, &ids[..2]);
+    truth_shape(&f.core, n, "00");
+    let id = f.core.save_group(n, "Studio").unwrap();
+    let info = f.core.list_saved().unwrap().remove(0);
+    let bytes = f.core.saved_shape(&id).unwrap();
+    assert_eq!(bytes.len(), (info.width * info.height) as usize);
+    let template = Library::open(&f.dirs.watermarks).unwrap().list().unwrap()[0]
+        .template
+        .clone();
+    let placed = puw_core::saved_placement(&template).unwrap();
+    let want = puw_core::mask::binarize(&puw_core::mask::resize_any(
+        &placed,
+        info.width,
+        info.height,
+    ));
+    assert_eq!(bytes, want.into_raw());
+    assert!(bytes.iter().all(|&v| v == 0 || v == 255) && bytes.contains(&255));
+    // It is the drawing that was saved: it covers the truth of the photo it was drawn on.
+    let truth = synth_truth("fixed", "00");
+    assert!(common::iou(&truth, &bytes) > 0.9);
+    assert!(f.core.saved_shape("nope").is_err());
+}
+
+/// The cleaning area for a frame and photos larger than the edit size: the shape's bounds
+/// scaled from edit to native pixels, and moved by the spot.
+#[test]
+fn clean_area_at_native_size_beyond_the_edit_size() {
+    let f = fixture(None);
+    let dir = tempfile::tempdir().unwrap();
+    let mut paths = Vec::new();
+    for k in 0..2 {
+        let p = dir.path().join(format!("big{k}.png"));
+        image::RgbImage::from_fn(6000, 4000, |x, y| {
+            image::Rgb([(x / 24) as u8, (y / 16) as u8, 90])
+        })
+        .save(&p)
+        .unwrap();
+        paths.push(p);
+    }
+    let ids: Vec<u32> = f
+        .core
+        .add_paths(&paths)
+        .unwrap()
+        .added
+        .iter()
+        .map(|p| p.id)
+        .collect();
+    let n = new_group(&f.core, &ids);
+    let (ew, eh) = {
+        let g = &f.core.board().groups[0];
+        (g.frame.width, g.frame.height)
+    };
+    assert_eq!((ew, eh), (4096, 2731));
+    // A shape at (1000, 800) of 600 x 200 edit pixels.
+    f.core
+        .put_shape(n, ew, eh, rect_area(ew, eh, 1000, 800, 1600, 1000))
+        .unwrap();
+    let scale = 6000.0 / 4096.0;
+    let near_px = |got: [u32; 4], want: [f64; 4]| {
+        for (g, w) in got.iter().zip(want) {
+            assert!((f64::from(*g) - w).abs() <= 2.0, "{got:?} against {want:?}");
+        }
+    };
+    let want = [1000.0 * scale, 800.0 * scale, 600.0 * scale, 200.0 * scale];
+    near_px(f.core.clean_bounds_for_tests(ids[0]).unwrap(), want);
+    // The second photo got the frame photo's spot (the identity).
+    near_px(f.core.clean_bounds_for_tests(ids[1]).unwrap(), want);
+    // A shift of (100, 50) edit pixels moves the area by that much, in native pixels.
+    f.core
+        .set_spot(n, ids[1], Spot::shift(100.0, 50.0))
+        .unwrap();
+    near_px(
+        f.core.clean_bounds_for_tests(ids[1]).unwrap(),
+        [1100.0 * scale, 850.0 * scale, 600.0 * scale, 200.0 * scale],
+    );
+    // The frame photo is unchanged.
+    near_px(f.core.clean_bounds_for_tests(ids[0]).unwrap(), want);
+}

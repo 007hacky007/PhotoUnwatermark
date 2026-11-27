@@ -74,10 +74,12 @@ pub(crate) struct Made {
 }
 
 impl Made {
-    /// The same area (the very one, not a copy that happens to be equal), output rule and
-    /// detail.
+    /// An area equal by value (the same photo size, bounds and pixels: the board makes a new
+    /// area for every run), the same output rule and detail.
     pub fn same(&self, area: &Arc<Area>, output: &OutputRule, detail: Detail) -> bool {
-        Arc::ptr_eq(&self.area, area) && self.output == *output && self.detail == detail
+        (Arc::ptr_eq(&self.area, area) || *self.area == **area)
+            && self.output == *output
+            && self.detail == detail
     }
 }
 

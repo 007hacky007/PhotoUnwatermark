@@ -15,7 +15,7 @@ use crate::photos::{PhotoId, Problem};
 use crate::session::{Area, Matched, Unmatched};
 use crate::{AppError, Result};
 
-const GRID_QUALITY: u8 = 85;
+pub(super) const GRID_QUALITY: u8 = 85;
 
 /// How finding the current group's watermark went, over the photos whose result (or own
 /// area) came from that group. A photo with an area of its own counts as found, or as not
