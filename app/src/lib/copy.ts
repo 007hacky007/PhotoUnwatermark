@@ -200,6 +200,8 @@ export const copy = {
     hasDrawing: 'Has a drawing',
     noDrawing: 'No drawing yet',
     notGrouped: 'Not grouped',
+    /** In the Not grouped row while finding runs. */
+    stillLooking: (n: number) => `${photos(n)} ${n === 1 ? 'is' : 'are'} still being looked at.`,
     newGroupRow: 'Drop photos here to start a new group',
     unsure: '?',
     unsureLabel: 'Not sure the watermark is here. Click to look.',

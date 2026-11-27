@@ -69,7 +69,18 @@ describe('Finding watermarks', () => {
     vi.mocked(api.onDragDrop).mockResolvedValue(() => {});
     // Back lands on Add photos, which reads the list and the board.
     vi.mocked(api.listPhotos).mockResolvedValue([]);
-    vi.mocked(api.boardState).mockResolvedValue({ groups: [] } as never);
+    vi.mocked(api.boardState).mockResolvedValue({
+      groups: [],
+      notGrouped: [],
+      stillLooking: [],
+      unreadable: [],
+      current: null,
+      canUndo: false,
+      unsure: 0,
+      noDrawing: [],
+      finding: false,
+      revision: 0,
+    });
   });
 
   it('liveLineAndBar', async () => {

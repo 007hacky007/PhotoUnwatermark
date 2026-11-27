@@ -7,6 +7,7 @@
   import { wizard as appWizard, type Wizard } from './lib/wizard.svelte';
   import About from './screens/About.svelte';
   import AddPhotos from './screens/AddPhotos.svelte';
+  import Board from './screens/Board.svelte';
   import CheckAll from './screens/CheckAll.svelte';
   import CheckWatermark from './screens/CheckWatermark.svelte';
   import Done from './screens/Done.svelte';
@@ -56,6 +57,9 @@
     {/if}
     {#if wizard.screen === 'finding'}
       <FindingWatermarks {wizard} />
+    {/if}
+    {#if wizard.screen === 'board'}
+      <Board {wizard} />
     {/if}
     {#if wizard.screen === 'check'}
       <CheckWatermark {wizard} />

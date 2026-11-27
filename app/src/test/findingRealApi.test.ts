@@ -21,7 +21,7 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'list_photos':
         return [];
       case 'board':
-        return { groups: [] };
+        return { groups: [], notGrouped: [], stillLooking: [], unreadable: [], current: null, canUndo: false, unsure: 0, noDrawing: [], finding: false, revision: 0 };
       case 'find_groups':
         return new Promise((_, reject) => {
           stopTheJob = () => {

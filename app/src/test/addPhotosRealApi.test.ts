@@ -22,7 +22,7 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'list_photos':
         return photos;
       case 'board':
-        return { groups: Array.from({ length: groups }, (_, i) => ({ number: i + 1, photos: [] })) };
+        return { groups: Array.from({ length: groups }, (_, i) => ({ number: i + 1, photos: [] })), notGrouped: [], stillLooking: [], unreadable: [], current: null, canUndo: false, unsure: 0, noDrawing: [], finding: false, revision: 0 };
       case 'find_groups':
         return new Promise((resolve) => {
           endFinding = () => resolve({ stopped: false, capped: false, rounds: 1, newGroups: 0 });
