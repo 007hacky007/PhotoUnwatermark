@@ -18,6 +18,10 @@ vi.mock('@tauri-apps/api/core', () => ({
     calls.push({ cmd, args });
     events.push(cmd);
     switch (cmd) {
+      case 'list_photos':
+        return [];
+      case 'board':
+        return { groups: [] };
       case 'find_groups':
         return new Promise((_, reject) => {
           stopTheJob = () => {
@@ -73,6 +77,9 @@ describe('Finding watermarks, real tickets', () => {
     expect(at('cancel_job taken')).toBeGreaterThan(at('cancel_job'));
     expect(at('find_groups ended')).toBeGreaterThan(at('cancel_job taken'));
     expect(at('clear_board')).toBeGreaterThan(at('find_groups ended'));
-    expect(tickets('clear_board')[0]).not.toBe(find);
+    const [clear] = tickets('clear_board');
+    expect(clear).toBeTypeOf('number');
+    expect(clear).not.toBe(find);
+    expect(tickets('clear_board')).toHaveLength(1);
   });
 });

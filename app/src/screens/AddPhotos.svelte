@@ -26,6 +26,8 @@
   let adding = $state(false);
   /** True when the board already has groups: this screen then adds more photos to them. */
   let groupsExist = $state(false);
+  /** True once the board has answered: Find waits for it to know where to go. */
+  let boardKnown = $state(false);
 
   const meter = $derived(sizeMeter(photos));
 
@@ -38,7 +40,8 @@
     Promise.resolve()
       .then(() => boardState())
       .then((board) => (groupsExist = board.groups.length > 0))
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => (boardKnown = true));
     onDragDrop((e) => {
       if (e.kind === 'drop') {
         hovering = false;
@@ -201,7 +204,7 @@
     {#if groupsExist}
       <button type="button" onclick={() => wizard.go('board')}>{copy.addPhotos.backToGroups}</button>
     {/if}
-    <button type="button" class="primary" disabled={photos.length === 0 || adding} onclick={find}>
+    <button type="button" class="primary" disabled={photos.length === 0 || adding || !boardKnown} onclick={find}>
       {copy.addPhotos.findWatermarks}
     </button>
   </footer>
