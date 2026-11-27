@@ -1775,6 +1775,17 @@ fn real_finding_rounds() {
     let data = work.join("data-rounds");
     let _ = fs::remove_dir_all(&data);
     let c = core(&models, &work.join("coreml-cache"), &data, Detail::Best);
+    // `PUW_PROCESSOR=1`: the segmenter on the processor (the stand-in for a PC without a usable
+    // graphics card), with the full profile.
+    let processor = std::env::var("PUW_PROCESSOR").is_ok_and(|v| v == "1");
+    if processor {
+        c.set_settings(Settings {
+            prefer_gpu: false,
+            ..c.settings()
+        })
+        .unwrap();
+        c.set_find_profile(Some(puw_core::FindProfile::full()));
+    }
     let a = photos_in(&real.join("set-a"));
     assert_eq!(a.len(), 8, "set-a has 8 photos");
     let b = photos_in(&real.join("set-b"));
@@ -1818,7 +1829,12 @@ fn real_finding_rounds() {
     let sample = puw_core::FindProfile::full().sample.min(ids.len());
     let guesses = first - read_to;
     eprintln!(
-        "real_finding_rounds (load average {}): total {total:.1} s, first group {first:.1} s, {r:?}, {} prepared for {} photos; round: layers {layers:.2} s over {} photos, {sample} first guesses {guesses:.2} s",
+        "real_finding_rounds ({}, load average {}): total {total:.1} s, first group {first:.1} s, {r:?}, {} prepared for {} photos; round: layers {layers:.2} s over {} photos, {sample} first guesses {guesses:.2} s",
+        if processor {
+            "full, processor only"
+        } else {
+            "as shipped"
+        },
         load_avg(),
         c.photos_prepared(),
         ids.len(),
@@ -1870,17 +1886,25 @@ fn real_finding_rounds() {
         g.likely,
         n
     );
-    assert!(first <= 40.0, "first group after {first:.1} s");
+    if !processor {
+        assert!(first <= 40.0, "first group after {first:.1} s");
+    }
 
     // F and T_B with this run's round: `layers8` from the layers of these 9 photos, `guess`
-    // from its first guesses; the rest as `real_finding_costs` recorded them (full, Core ML).
+    // from its first guesses; the rest as `real_finding_costs` recorded them (full, Core ML; on
+    // the processor its processor-only row).
+    let (load, prep, hit, hit_nb, moved, miss) = if processor {
+        (0.29, 0.064, 0.112, 2.22, 0.65, 0.057)
+    } else {
+        (0.94, 0.063, 0.193, 2.95, 1.33, 0.266)
+    };
     let costs = Costs {
-        load: 0.94,
-        prep: 0.063,
-        hit: 0.193,
-        hit_nb: 2.95,
-        moved: 1.33,
-        miss: 0.266,
+        load,
+        prep,
+        hit,
+        hit_nb,
+        moved,
+        miss,
         layers8: layers,
         guess: guesses / sample as f64,
     };
