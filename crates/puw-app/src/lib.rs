@@ -1,6 +1,7 @@
 //! App logic for PhotoUnwatermark, free of any UI toolkit.
 
 mod area;
+mod board;
 pub mod core;
 pub mod device;
 pub mod download;
@@ -16,6 +17,7 @@ mod session;
 pub mod settings;
 pub mod spot;
 
+pub use crate::board::{BoardGroup, BoardPhoto, BoardState, FrameSize, MoveTo};
 pub use crate::core::{
     AppCore, AreaStatus, DetectOutcome, Done, Failed, GroupInfo, GroupsState, LeftOut,
     MatchSummary, OutputCheck, PREVIEW_LONG_SIDE, PhotoState, Placed, RemoveReport, SavedInfo,

@@ -49,6 +49,7 @@ use crate::photos::{AddResult, PhotoId, PhotoInfo, Problem};
 use crate::session::{Area, Draft, SavedOrigin, Session};
 use crate::{AppError, DataDirs, OutputRule, Result, Settings, load_fraction};
 
+mod board;
 mod remove;
 mod saved;
 mod step3;
@@ -256,7 +257,8 @@ impl AppCore {
     }
 
     /// Adds files and folders. Results of earlier runs (in the output folder) are left out.
-    /// When a photo is added, every group is cleared ([`AppCore::clear_groups`]).
+    /// When a photo is added, every group is cleared ([`AppCore::clear_groups`]); the groups
+    /// board stays.
     pub fn add_paths(&self, paths: &[PathBuf]) -> Result<AddResult> {
         let _job = self.jobs.start()?;
         let rule = self.settings().output;
@@ -265,8 +267,12 @@ impl AppCore {
         let result = list.add_paths(paths, &rule);
         let mut s = self.session();
         s.photos = list;
-        if !result.added.is_empty() && !s.groups.is_empty() {
-            s.clear_groups();
+        if !result.added.is_empty() {
+            // The board stays; the new photos are not looked at and show as not grouped.
+            s.board.bump();
+            if !s.groups.is_empty() {
+                s.clear_groups();
+            }
         }
         Ok(result)
     }

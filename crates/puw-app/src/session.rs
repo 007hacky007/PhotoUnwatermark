@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use puw_core::{Mask, MatchResult, MatchStatus, SetLayers, WatermarkTemplate};
 
+use crate::board::Board;
 use crate::core::{AreaStatus, DetectOutcome, GroupInfo, GroupsState, PhotoState, StripCache};
 use crate::photos::{PhotoId, PhotoList};
 use crate::{Detail, OutputRule};
@@ -127,6 +128,8 @@ pub(crate) struct Session {
     pub layers_from: HashSet<PhotoId>,
     /// The watermark groups, in creation order; the last one is the current group.
     pub groups: Vec<Group>,
+    /// The groups board: shapes, members, spots, picks and undo.
+    pub board: Board,
     /// The photos the last first guess (or saved-watermark search) looked at.
     pub last_detect: Option<DetectOutcome>,
     pub data: HashMap<PhotoId, PhotoData>,
@@ -635,6 +638,7 @@ impl Session {
     /// is forgotten when it looked at that photo, so no outcome ever shows a photo that is gone.
     pub fn remove(&mut self, id: PhotoId) {
         self.photos.remove(id);
+        self.board.remove_photo(id);
         self.data.remove(&id);
         if self
             .last_detect
@@ -651,6 +655,7 @@ impl Session {
         self.layers = None;
         self.layers_from.clear();
         self.groups.clear();
+        self.board.clear();
         self.last_detect = None;
         self.data.clear();
         self.output_override = None;

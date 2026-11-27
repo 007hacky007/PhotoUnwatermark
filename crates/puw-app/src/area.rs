@@ -124,10 +124,10 @@ impl Area {
     }
 }
 
-// Drawing at a spot is first used by the board tasks that follow.
-#[allow(dead_code)]
 impl Area {
     /// The pixel at `(x, y)` is set (false outside the photo).
+    // Drawing at a spot is first used by the board's picture tasks.
+    #[allow(dead_code)]
     fn get(&self, x: i64, y: i64) -> bool {
         let (i, j) = (x - i64::from(self.x), y - i64::from(self.y));
         if i < 0 || j < 0 || i >= i64::from(self.bw) || j >= i64::from(self.bh) {
@@ -162,6 +162,8 @@ impl Area {
     /// centre is set, `r` growing as the spot shrinks, so a downscale never drops a thin stroke
     /// and a scale of 1 or more is nearest-pixel. A spot that cannot be inverted gives an empty
     /// area.
+    // First used by the board's picture tasks.
+    #[allow(dead_code)]
     pub fn warp(&self, spot: &Spot, w: u32, h: u32) -> Area {
         let (Some(inv), false) = (spot.inverse(), self.is_empty()) else {
             return Area::empty(w, h);
