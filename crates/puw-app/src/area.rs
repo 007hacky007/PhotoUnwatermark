@@ -168,9 +168,9 @@ impl Area {
         };
         let (a, b, c, d) = (
             f64::from(spot.a),
-            f64::from(spot.b),
-            f64::from(spot.c),
             f64::from(spot.d),
+            f64::from(spot.b),
+            f64::from(spot.e),
         );
         let p = a * a + b * b + c * c + d * d;
         let det = a * d - b * c;

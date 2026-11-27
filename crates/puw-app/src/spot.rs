@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::images::edit_size;
 
 /// An affine map from a group's shared shape (the frame) to one photo: a point `(x, y)` lands at
-/// `(a x + c y + e, b x + d y + f)`, the matrix of an SVG `matrix(a b c d e f)`.
+/// `(a x + b y + c, d x + e y + f)`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Spot {
@@ -24,28 +24,28 @@ impl Spot {
         a: 1.0,
         b: 0.0,
         c: 0.0,
-        d: 1.0,
-        e: 0.0,
+        d: 0.0,
+        e: 1.0,
         f: 0.0,
     };
 
     /// Where the point `(x, y)` lands.
     pub fn apply(&self, x: f32, y: f32) -> (f32, f32) {
         (
-            self.a * x + self.c * y + self.e,
-            self.b * x + self.d * y + self.f,
+            self.a * x + self.b * y + self.c,
+            self.d * x + self.e * y + self.f,
         )
     }
 
     /// This spot first, then `next`.
     pub fn then(&self, next: &Spot) -> Spot {
         Spot {
-            a: next.a * self.a + next.c * self.b,
-            b: next.b * self.a + next.d * self.b,
-            c: next.a * self.c + next.c * self.d,
-            d: next.b * self.c + next.d * self.d,
-            e: next.a * self.e + next.c * self.f + next.e,
-            f: next.b * self.e + next.d * self.f + next.f,
+            a: next.a * self.a + next.b * self.d,
+            b: next.a * self.b + next.b * self.e,
+            c: next.a * self.c + next.b * self.f + next.c,
+            d: next.d * self.a + next.e * self.d,
+            e: next.d * self.b + next.e * self.e,
+            f: next.d * self.c + next.e * self.f + next.f,
         }
     }
 
@@ -55,18 +55,18 @@ impl Spot {
         if !all.iter().all(|v| v.is_finite()) {
             return None;
         }
-        let det = self.a * self.d - self.b * self.c;
+        let det = self.a * self.e - self.b * self.d;
         if !det.is_finite() || det.abs() < 1e-9 {
             return None;
         }
-        let (a, b, c, d) = (self.d / det, -self.b / det, -self.c / det, self.a / det);
+        let (a, b, d, e) = (self.e / det, -self.b / det, -self.d / det, self.a / det);
         Some(Spot {
             a,
             b,
-            c,
+            c: -(a * self.c + b * self.f),
             d,
-            e: -(a * self.e + c * self.f),
-            f: -(b * self.e + d * self.f),
+            e,
+            f: -(d * self.c + e * self.f),
         })
     }
 
@@ -75,9 +75,9 @@ impl Spot {
         Spot {
             a: t.scale_x,
             b: 0.0,
-            c: 0.0,
-            d: t.scale_y,
-            e: t.dx,
+            c: t.dx,
+            d: 0.0,
+            e: t.scale_y,
             f: t.dy,
         }
     }
@@ -86,7 +86,7 @@ impl Spot {
     pub fn scale(sx: f32, sy: f32) -> Spot {
         Spot {
             a: sx,
-            d: sy,
+            e: sy,
             ..Spot::IDENTITY
         }
     }
@@ -94,7 +94,7 @@ impl Spot {
     /// Move by `(dx, dy)`.
     pub fn shift(dx: f32, dy: f32) -> Spot {
         Spot {
-            e: dx,
+            c: dx,
             f: dy,
             ..Spot::IDENTITY
         }
@@ -106,10 +106,10 @@ impl Spot {
         let (s, c) = radians.sin_cos();
         Spot {
             a: c,
-            b: s,
-            c: -s,
-            d: c,
-            e: cx - c * cx + s * cy,
+            b: -s,
+            c: cx - c * cx + s * cy,
+            d: s,
+            e: c,
             f: cy - s * cx - c * cy,
         }
     }
