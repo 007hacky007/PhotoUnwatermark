@@ -704,6 +704,23 @@ fn evicted_photos_are_still_matched() {
     assert_counts(&f.core);
 }
 
+/// A plain photo (no watermark) that is Found or a yellow check in a group with another photo
+/// Found or a yellow check: it would be cleaned by default as one of a set.
+fn plain_sure_beside_others(b: &BoardState, plain: &[u32]) -> Option<u32> {
+    b.groups.iter().find_map(|g| {
+        let sure: Vec<u32> = g
+            .photos
+            .iter()
+            .filter(|p| !p.unsure)
+            .map(|p| p.id)
+            .collect();
+        plain
+            .iter()
+            .copied()
+            .find(|id| sure.contains(id) && sure.len() > 1)
+    })
+}
+
 #[test]
 fn real_guesses_find_the_fixed_group() {
     let Some(f) = model_fixture() else {
@@ -731,6 +748,10 @@ fn real_guesses_find_the_fixed_group() {
         group_sets(&b)
     );
     assert!(m.plain.iter().all(|id| !members.contains(id)));
+    // No plain photo is sorted in surely beside a photo found surely: a plain photo in a
+    // group is a "?", or the frame of a drawing made from its own guess that every other
+    // photo joined with a "?".
+    assert_eq!(plain_sure_beside_others(&b, &m.plain), None, "{b:?}");
 }
 
 /// Per profile: the share of watermarked photos in the right group (the group holding most of
@@ -770,12 +791,40 @@ fn profile_recall_on_the_mixed_set() {
             }
             counts.values().copied().max().unwrap_or(0)
         };
+        // Pinned for the full profile. With the light one a plain photo joins the text group
+        // as Found: it is cut from the same source scene as that group's frame photo (the
+        // synthetic sets share 8 scenes), so only printed.
+        let plain_sure = plain_sure_beside_others(&b, &m.plain);
+        eprintln!("{label}: plain photo sure beside others: {plain_sure:?}");
+        if label == "full" {
+            assert_eq!(plain_sure, None, "{b:?}");
+        }
         let (t_in, l_in) = (right(&text), right(&m.logos));
         let plain_out = m
             .plain
             .iter()
             .filter(|&&id| group_of(&b, id).is_none())
             .count();
+        for &id in &m.plain {
+            let Some(g) = group_of(&b, id) else {
+                continue;
+            };
+            let group = b.groups.iter().find(|x| x.number == g).unwrap();
+            let p = board_photo(&b, id).unwrap();
+            let others: Vec<u32> = group
+                .photos
+                .iter()
+                .map(|q| q.id)
+                .filter(|&q| q != id)
+                .collect();
+            eprintln!(
+                "{label}: plain {id} in group {g} of {} (with {others:?}), unsure {} likely {}, spot {:?}",
+                group.photos.len(),
+                p.unsure,
+                p.likely,
+                p.spot
+            );
+        }
         eprintln!(
             "{label}: {:.1} s, {r:?}; text {t_in} of {}, logo {l_in} of {}, watermarked in the right group {:.2}, plain in no group {plain_out} of {} ({:.2}); groups {:?}",
             secs,
