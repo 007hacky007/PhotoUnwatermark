@@ -20,10 +20,10 @@ pub use inpaint::{Progress, WORK_LONG_SIDE};
 pub use library::{Library, SavedWatermark};
 pub use mask::Mask;
 pub use pipeline::{
-    PositionPrior, SetLayers, build_set_layers, guess_photo, match_photo, match_with,
-    pick_representative, remove_one, representative_sample,
+    PositionPrior, SetLayers, build_set_layers, guess_photo, match_in, match_photo, match_with,
+    pick_representative, prepare, remove_one, representative_sample,
 };
 pub use template::{
-    MatchBasis, MatchResult, MatchStatus, Transform, WatermarkTemplate, build_template, find,
-    find_until,
+    MatchBasis, MatchImage, MatchResult, MatchStatus, Transform, WatermarkTemplate, build_template,
+    find, find_in, find_until, saved_placement, saved_score_in,
 };

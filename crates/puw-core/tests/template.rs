@@ -4,8 +4,8 @@ use image::{GrayImage, Luma, RgbImage};
 use puw_core::mask::Mask;
 use puw_core::ncc::masked_ncc;
 use puw_core::template::{
-    MatchResult, MatchStatus, Transform, WatermarkTemplate, build_template, find, find_until,
-    main_bbox, saved_score, scores_at, within,
+    MatchBasis, MatchImage, MatchResult, MatchStatus, Transform, WatermarkTemplate, build_template,
+    find, find_in, find_until, main_bbox, saved_score, scores_at, triangle_luma, within,
 };
 use std::path::Path;
 use std::time::Instant;
@@ -891,4 +891,224 @@ fn find_until_gives_up_when_told() {
     let (_, full) = timed_find(&t, &img);
     eprintln!("stopped find {secs:.3} s, full find {full:.3} s");
     assert!(secs < full, "{secs:.3} s vs {full:.3} s");
+}
+
+/// The luma a prepared photo keeps (x 128, rounded, as `u16`) is the luma matching worked on
+/// before, to within the rounding: on a photo at the reference size, so only the rounding is
+/// checked here ([`reduction_is_close_to_triangle`] checks the reduction).
+#[test]
+fn prepared_luma_is_the_working_luma() {
+    let img = rgb(&common::synth_dir().join("random"), "marked", "00");
+    let (w, h) = img.dimensions();
+    assert_eq!((w, h), (1536, 1024), "premise: at the reference size");
+    let prepared = MatchImage::new(&img);
+    assert_eq!(prepared.native_size(), (w, h));
+    let old = triangle_luma(&img, w as usize, h as usize);
+    let mut worst = 0f32;
+    for y in 0..h {
+        for x in 0..w {
+            let d = (prepared.luma_at(x, y) - old[(y * w + x) as usize]).abs();
+            worst = worst.max(d);
+        }
+    }
+    assert!(worst <= 1.0 / 256.0 + 1e-4, "luma off by {worst}");
+}
+
+/// `fixed/marked/<name>` enlarged 4 x (6144 x 4096) with a triangle filter.
+fn big(fixed: &Path, name: &str) -> RgbImage {
+    let img = rgb(fixed, "marked", name);
+    image::imageops::resize(&img, 6144, 4096, image::imageops::FilterType::Triangle)
+}
+
+/// A large photo is box-averaged by a whole factor before the triangle resize to the reference
+/// space: its luma stays close to that of a plain triangle resize.
+#[test]
+fn reduction_is_close_to_triangle() {
+    let img = big(&common::synth_dir().join("fixed"), "01");
+    let prepared = MatchImage::new(&img);
+    let plain = triangle_luma(&img, 1536, 1024);
+    let (mut sum, mut worst) = (0f64, 0f32);
+    for y in 0..1024u32 {
+        for x in 0..1536u32 {
+            let d = (prepared.luma_at(x, y) - plain[(y * 1536 + x) as usize]).abs();
+            sum += d as f64;
+            worst = worst.max(d);
+        }
+    }
+    let mean = sum / (1536.0 * 1024.0);
+    eprintln!("reduction against triangle: mean {mean:.3}, max {worst:.2} grey levels");
+    assert!(mean < 1.0, "mean {mean:.3}");
+    assert!(worst < 8.0, "max {worst:.2}");
+}
+
+/// The fixed set enlarged 4 x: the mark is found where it is, as on the photos at their size.
+#[test]
+fn big_photo_matches_like_small() {
+    let fixed = common::synth_dir().join("fixed");
+    let truth = image::imageops::resize(
+        &gt(&fixed, "00"),
+        6144,
+        4096,
+        image::imageops::FilterType::Nearest,
+    );
+    let t = build_template(&big(&fixed, "00"), &truth);
+    let prepared = MatchImage::new(&big(&fixed, "01"));
+    let r = find_in(&t, &prepared, &std::sync::atomic::AtomicBool::new(false));
+    assert_eq!(r.status, MatchStatus::Found, "conf {:.3}", r.confidence);
+    let tr = r.transform.expect("found");
+    assert!(
+        (tr.scale_x - 1.0).abs() <= 0.01 && (tr.scale_y - 1.0).abs() <= 0.01,
+        "{tr:?}"
+    );
+    assert!(
+        tr.dx.abs() <= 0.01 * 6144.0 && tr.dy.abs() <= 0.01 * 6144.0,
+        "{tr:?}"
+    );
+}
+
+/// A two-piece mark whose pieces moved apart is placed piece by piece: the result says so
+/// (`PiecesApart`), its transform is the largest piece's, and matching with a set prior that
+/// speaks for the saved position keeps it held back instead of putting the set position over
+/// it.
+#[test]
+fn pieces_apart_basis() {
+    let fixed = common::synth_dir().join("fixed");
+    let ring =
+        image::imageops::crop_imm(&two_piece_layer(&crop_text(&fixed)), 0, 0, 81, 81).to_image();
+    let mut ref_img = rgb(&fixed, "marked", "00");
+    let ring_at_ref = stamp(&mut ref_img, &ring, 60, 60, 0.3);
+    let t = build_template(
+        &ref_img,
+        &puw_core::mask::union(&gt(&fixed, "00"), &ring_at_ref),
+    );
+    assert_eq!(t.pieces.len(), 2, "premise: text and ring");
+    let mut img = rgb(&fixed, "marked", "01");
+    stamp(&mut img, &ring, 880, 560, 0.3);
+    let prepared = MatchImage::new(&img);
+    let never = std::sync::atomic::AtomicBool::new(false);
+
+    let r = find_in(&t, &prepared, &never);
+    eprintln!(
+        "pieces apart: {:?} {:?} {:.3}",
+        r.status, r.basis, r.confidence
+    );
+    assert_ne!(r.status, MatchStatus::NotFound);
+    assert_eq!(r.basis, MatchBasis::PiecesApart);
+    let tr = r.transform.expect("placed");
+    assert!(
+        (tr.scale_x - 1.0).abs() * 1536.0 <= 3.0 && (tr.scale_y - 1.0).abs() * 1024.0 <= 3.0,
+        "{tr:?}"
+    );
+    assert!(tr.dx.abs() <= 3.0 && tr.dy.abs() <= 3.0, "{tr:?}");
+
+    let paths: Vec<std::path::PathBuf> = (0..8)
+        .map(|i| fixed.join("marked").join(format!("0{i}.png")))
+        .collect();
+    let layers = puw_core::build_set_layers(&paths, &puw_core::Progress::none()).expect("layers");
+    let prior = puw_core::PositionPrior::new(&t, &layers).expect("a prior");
+    assert!(
+        prior.speaks() && !prior.supports(),
+        "premise: a prior that speaks"
+    );
+    let m = puw_core::match_in(&t, Some(&prior), &prepared, &never);
+    eprintln!(
+        "pieces apart, with the prior: {:?} {:?} {:.3}",
+        m.status, m.basis, m.confidence
+    );
+    assert_eq!(m.status, MatchStatus::Unsure);
+    assert_eq!(m.basis, MatchBasis::PiecesApart);
+}
+
+/// One golden row: label, status, basis, transform `[scale_x, scale_y, dx, dy]`, confidence.
+type Golden = (&'static str, MatchStatus, MatchBasis, Option<[f32; 4]>, f32);
+
+/// Recorded at edc07fc (before photos were prepared once), with `find` on the photos.
+#[rustfmt::skip]
+const SYNTHETIC_GOLDEN: &[Golden] = &[
+    ("random 00", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 1.0000, 0.000, 0.000]), 1.00000),
+    ("random 01", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 1.0000, -304.000, 442.000]), 0.95076),
+    ("random 02", MatchStatus::NotFound, MatchBasis::Search, None, 0.07599),
+    ("random 03", MatchStatus::Found, MatchBasis::Search, Some([0.6700, 0.6700, -105.190, -293.460]), 0.79785),
+    ("random 04", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 1.0000, 669.000, -138.000]), 0.94422),
+    ("random 05", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 1.0000, -260.000, 199.000]), 0.80279),
+    ("random 06", MatchStatus::Found, MatchBasis::Search, Some([0.6683, 0.6683, 439.763, 150.375]), 0.70931),
+    ("random 07", MatchStatus::Found, MatchBasis::Search, Some([0.6700, 0.6700, -78.390, 417.410]), 0.82708),
+    ("random 08", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 1.0000, -368.000, -30.000]), 0.98749),
+    ("random 09", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 1.0000, 125.000, 222.000]), 0.88728),
+    ("random 10", MatchStatus::Found, MatchBasis::Search, Some([0.6700, 0.6700, -184.250, -322.270]), 0.55331),
+    ("random 11", MatchStatus::Found, MatchBasis::Search, Some([0.6703, 0.6703, -47.593, -316.391]), 0.80398),
+    ("styles 00_centered_text", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 0.9995, 0.000, 0.000]), 1.00000),
+    ("styles 01_corner_logo", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 0.9995, 0.000, 0.000]), 1.00000),
+    ("styles 02_tiled_text", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 0.9995, 0.000, 0.000]), 1.00000),
+    ("styles 03_overlay_lines", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 0.9995, 0.000, 0.000]), 1.00000),
+    ("styles 04_outline_lettering", MatchStatus::Found, MatchBasis::Search, Some([1.0000, 0.9995, 0.000, 0.000]), 1.00000),
+    ("negative 00", MatchStatus::NotFound, MatchBasis::Search, None, 0.18712),
+    ("negative 01", MatchStatus::NotFound, MatchBasis::Search, None, 0.19382),
+    ("negative 02", MatchStatus::NotFound, MatchBasis::Search, None, 0.17766),
+    ("negative 03", MatchStatus::NotFound, MatchBasis::Search, None, 0.20087),
+    ("negative 04", MatchStatus::NotFound, MatchBasis::Search, None, 0.20129),
+    ("negative 05", MatchStatus::NotFound, MatchBasis::Search, None, 0.17402),
+];
+
+/// Whether `r` is the golden row `g`: the same status and basis, the transform within 0.5 px
+/// (the scale over the reference's long side of 1536) and the confidence within 1e-3.
+fn agrees(g: &Golden, r: &MatchResult) -> bool {
+    let place = match (g.3, r.transform) {
+        (None, None) => true,
+        (Some([sx, sy, dx, dy]), Some(t)) => {
+            (t.scale_x - sx).abs() * 1536.0 <= 0.5
+                && (t.scale_y - sy).abs() * 1536.0 <= 0.5
+                && (t.dx - dx).abs() <= 0.5
+                && (t.dy - dy).abs() <= 0.5
+        }
+        _ => false,
+    };
+    g.1 == r.status && g.2 == r.basis && place && (r.confidence - g.4).abs() <= 1e-3
+}
+
+/// Matching a prepared photo gives what matching the photo gave before, on the synthetic sets
+/// (all at or below the reference size): `random` with the template of photo 00, each `styles`
+/// photo with its own truth, `negative` with the template of `fixed` 00.
+#[test]
+fn matching_is_unchanged_on_synthetic_sets() {
+    let synth = common::synth_dir();
+    let (fixed, random, styles, negative) = (
+        synth.join("fixed"),
+        synth.join("random"),
+        synth.join("styles"),
+        synth.join("negative"),
+    );
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let run = |t: &WatermarkTemplate, img: &RgbImage| find_in(t, &MatchImage::new(img), &never);
+    let mut rows: Vec<(String, MatchResult)> = Vec::new();
+    let t = build_template(&rgb(&random, "marked", "00"), &gt(&random, "00"));
+    for n in names(&random) {
+        rows.push((format!("random {n}"), run(&t, &rgb(&random, "marked", &n))));
+    }
+    for n in names(&styles) {
+        let img = rgb(&styles, "marked", &n);
+        rows.push((
+            format!("styles {n}"),
+            run(&build_template(&img, &gt(&styles, &n)), &img),
+        ));
+    }
+    let t = build_template(&rgb(&fixed, "marked", "00"), &gt(&fixed, "00"));
+    for n in names(&negative) {
+        rows.push((
+            format!("negative {n}"),
+            run(&t, &rgb(&negative, "marked", &n)),
+        ));
+    }
+    assert_eq!(rows.len(), SYNTHETIC_GOLDEN.len());
+    let mut bad = Vec::new();
+    for (g, (label, r)) in SYNTHETIC_GOLDEN.iter().zip(&rows) {
+        assert_eq!(g.0, label);
+        if !agrees(g, r) {
+            bad.push(format!(
+                "{label}: {:?} {:?} {:?} {:.5}",
+                r.status, r.basis, r.transform, r.confidence
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "changed rows:\n{}", bad.join("\n"));
 }

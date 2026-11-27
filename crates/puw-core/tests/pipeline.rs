@@ -15,9 +15,10 @@ use puw_core::mask::{self, Mask, is_empty};
 use puw_core::pipeline::{PRIOR_FOUND, PRIOR_UNSURE, keep_mark_parts};
 use puw_core::template::MatchBasis;
 use puw_core::{
-    Engine, Error, LoadedPhoto, MatchStatus, ModelPaths, PositionPrior, Progress, SetLayers,
-    Transform, build_set_layers, build_template, find, guess_photo, load, match_photo, match_with,
-    output_dir_for, pick_representative, remove_one, representative_sample,
+    Engine, Error, LoadedPhoto, MatchImage, MatchResult, MatchStatus, ModelPaths, PositionPrior,
+    Progress, SetLayers, Transform, WatermarkTemplate, build_set_layers, build_template, find,
+    guess_photo, load, match_in, match_photo, match_with, output_dir_for, pick_representative,
+    prepare, remove_one, representative_sample,
 };
 
 fn engine() -> Option<&'static Engine> {
@@ -1313,4 +1314,211 @@ fn prior_never_places_a_moving_mark() {
         }
     }
     assert!(kept > 0, "premise: the search finds some moved marks");
+}
+
+/// One golden row: label, status, basis, transform `[scale_x, scale_y, dx, dy]`, confidence.
+type Golden = (&'static str, MatchStatus, MatchBasis, Option<[f32; 4]>, f32);
+
+/// Recorded at edc07fc (before photos were prepared once), with `match_with` on the photos.
+#[rustfmt::skip]
+const PRIOR_GOLDEN: &[Golden] = &[
+    ("fixed 0", MatchStatus::Found, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.66030),
+    ("fixed 1", MatchStatus::Found, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.95181),
+    ("fixed 2", MatchStatus::Found, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.94361),
+    ("fixed 3", MatchStatus::Found, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.87975),
+    ("fixed 4", MatchStatus::Found, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.94833),
+    ("fixed 5", MatchStatus::Found, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.81770),
+    ("fixed 6", MatchStatus::Found, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.98228),
+    ("fixed 7", MatchStatus::Found, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.93269),
+    ("moved up 1", MatchStatus::NotFound, MatchBasis::Search, None, 0.17373),
+    ("moved up 2", MatchStatus::NotFound, MatchBasis::Search, None, 0.18633),
+    ("moved up 3", MatchStatus::Unsure, MatchBasis::Search, Some([1.0000, 1.0000, 0.000, -400.000]), 0.58388),
+    ("moved up 4", MatchStatus::NotFound, MatchBasis::Search, None, 0.19716),
+    ("moved up 5", MatchStatus::NotFound, MatchBasis::Search, None, 0.20110),
+    ("moved up 6", MatchStatus::Unsure, MatchBasis::Search, Some([1.0000, 1.0000, 0.000, -400.000]), 0.59100),
+    ("moved up 7", MatchStatus::Unsure, MatchBasis::Search, Some([1.0000, 1.0000, 0.000, -400.000]), 0.57596),
+    ("MovingNext 5, photo 1", MatchStatus::NotFound, MatchBasis::Search, None, 0.32145),
+    ("MovingNext 5, photo 2", MatchStatus::NotFound, MatchBasis::Search, None, 0.28887),
+    ("MovingNext 5, photo 3", MatchStatus::Unsure, MatchBasis::Search, Some([1.0000, 1.0000, -550.000, 100.000]), 0.52501),
+    ("MovingNext 5, photo 4", MatchStatus::Unsure, MatchBasis::Search, Some([1.0000, 1.0000, 350.000, -250.000]), 0.50913),
+    ("FaintNextThin 5, photo 1", MatchStatus::NotFound, MatchBasis::Search, None, 0.34823),
+    ("FaintNextThin 5, photo 2", MatchStatus::NotFound, MatchBasis::Search, None, 0.31703),
+    ("FaintNextThin 5, photo 3", MatchStatus::Unsure, MatchBasis::Search, Some([1.0000, 1.0000, -550.000, 100.000]), 0.37223),
+    ("FaintNextThin 5, photo 4", MatchStatus::NotFound, MatchBasis::Search, None, 0.34568),
+    ("two marks, grown 0 px, photo 1", MatchStatus::Unsure, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.89857),
+    ("two marks, grown 0 px, photo 2", MatchStatus::Unsure, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.72485),
+    ("two marks, grown 23 px, photo 1", MatchStatus::Unsure, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.89857),
+    ("two marks, grown 23 px, photo 2", MatchStatus::Unsure, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.72485),
+    ("two marks, box 0 px, photo 1", MatchStatus::Unsure, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.89857),
+    ("two marks, box 0 px, photo 2", MatchStatus::Unsure, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.72485),
+    ("two marks, box 31 px, photo 1", MatchStatus::Unsure, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.89857),
+    ("two marks, box 31 px, photo 2", MatchStatus::Unsure, MatchBasis::SetPosition, Some([1.0000, 1.0000, 0.000, 0.000]), 0.72485),
+];
+
+/// Whether `r` is the golden row `g`: the same status and basis, the transform within 0.5 px
+/// (the scale over the reference's long side of 1536) and the confidence within 1e-3.
+fn agrees(g: &Golden, r: &MatchResult) -> bool {
+    let place = match (g.3, r.transform) {
+        (None, None) => true,
+        (Some([sx, sy, dx, dy]), Some(t)) => {
+            (t.scale_x - sx).abs() * 1536.0 <= 0.5
+                && (t.scale_y - sy).abs() * 1536.0 <= 0.5
+                && (t.dx - dx).abs() <= 0.5
+                && (t.dy - dy).abs() <= 0.5
+        }
+        _ => false,
+    };
+    g.1 == r.status && g.2 == r.basis && place && (r.confidence - g.4).abs() <= 1e-3
+}
+
+/// `match_in` on prepared photos gives what `match_with` gave before:
+/// - the fixed set with its layers and the template of photo 0 (the set backs the position);
+/// - the same on photos whose mark moved 400 px up (backed, the score is low: the search);
+/// - the first guess on sets of 5 with a static patch beside a moving mark (a prior the set
+///   does not back, held back, with `scores_at` against the search);
+/// - drawings of a fixed and a moving mark on a set of 3 (uneven: `Unsure` at the saved place).
+///
+/// The synthetic photos are at or below the reference size, so these rows check the reuse of
+/// one prepared photo, not the reduction.
+#[test]
+fn prior_results_are_unchanged() {
+    let never = AtomicBool::new(false);
+    let mut rows: Vec<(String, MatchResult)> = Vec::new();
+    let mut run =
+        |label: String, t: &WatermarkTemplate, p: Option<&PositionPrior>, img: &RgbImage| {
+            rows.push((label, match_in(t, p, &MatchImage::new(img), &never)));
+        };
+    let set = common::synth_dir().join("fixed");
+    let fixed: Vec<PathBuf> = (0..8)
+        .map(|i| set.join("marked").join(format!("0{i}.png")))
+        .collect();
+    let layers = no_progress_layers(&fixed);
+    let photos: Vec<RgbImage> = fixed.iter().map(|p| open_rgb(p)).collect();
+    let fixed_truth = open_mask(&set.join("mask/00.png"));
+    let tmpl = build_template(&photos[0], &fixed_truth);
+    let prior = PositionPrior::new(&tmpl, &layers);
+    for (i, p) in photos.iter().enumerate() {
+        run(format!("fixed {i}"), &tmpl, prior.as_ref(), p);
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (moved, _) = moved_up(1..8, dir.path());
+    for (i, path) in moved.iter().enumerate() {
+        run(
+            format!("moved up {}", i + 1),
+            &tmpl,
+            prior.as_ref(),
+            &open_rgb(path),
+        );
+    }
+    for kind in [Patch::MovingNext, Patch::FaintNextThin] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (photos, truths, paths) = patch_set(kind, 5, FIXED_ALPHA, dir.path());
+        let layers = no_progress_layers(&paths);
+        let tmpl = build_template(&photos[0], &first_guess(&truths[0], &layers));
+        let prior = PositionPrior::new(&tmpl, &layers);
+        assert!(
+            prior.as_ref().is_some_and(|p| !p.supports()),
+            "premise: {kind:?} not backed"
+        );
+        for (j, p) in photos.iter().enumerate().skip(1) {
+            run(format!("{kind:?} 5, photo {j}"), &tmpl, prior.as_ref(), p);
+        }
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (photos, truths, paths) = patch_set(Patch::TwoMarks(15), 3, FIXED_ALPHA, dir.path());
+    let layers = no_progress_layers(&paths);
+    let found = mask::union(&fixed_truth, &truths[0]);
+    for (name, drawing) in swept_drawings(&found, &layers) {
+        if !["grown 0 px", "grown 23 px", "box 0 px", "box 31 px"].contains(&name.as_str()) {
+            continue;
+        }
+        let tmpl = build_template(&photos[0], &drawing);
+        let prior = PositionPrior::new(&tmpl, &layers);
+        assert!(
+            prior.as_ref().is_some_and(|p| !p.supports()),
+            "premise: {name} uneven"
+        );
+        for (j, p) in photos.iter().enumerate().skip(1) {
+            run(
+                format!("two marks, {name}, photo {j}"),
+                &tmpl,
+                prior.as_ref(),
+                p,
+            );
+        }
+    }
+    assert_eq!(rows.len(), PRIOR_GOLDEN.len());
+    let mut bad = Vec::new();
+    for (g, (label, r)) in PRIOR_GOLDEN.iter().zip(&rows) {
+        assert_eq!(g.0, label);
+        if !agrees(g, r) {
+            bad.push(format!(
+                "{label}: {:?} {:?} {:?} {:.5}",
+                r.status, r.basis, r.transform, r.confidence
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "changed rows:\n{}", bad.join("\n"));
+}
+
+/// A prepared photo keeps only its luma in the reference space: its heap is at most two bytes
+/// per reference pixel (counted from the reference size of the photo, not from what it reports
+/// of itself) plus 4 KiB, a fraction of the photo's RGB. `MatchImage` has no field or accessor
+/// that holds the photo's pixels.
+#[test]
+fn prepare_drops_the_pixels() {
+    let small = open_rgb(&common::synth_dir().join("fixed/marked/00.png"));
+    let img = imageops::resize(&small, 3072, 2048, imageops::FilterType::Triangle);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("big.png");
+    img.save(&path).expect("save");
+    let prepared = prepare(&path).expect("prepared");
+    assert_eq!(prepared.native_size(), (3072, 2048));
+    // The reference space of 3072 x 2048: long side 1536.
+    let limit = 1536 * 1024 * 2 + 4096;
+    assert!(
+        prepared.heap_bytes() <= limit,
+        "{} bytes, at most {limit}",
+        prepared.heap_bytes()
+    );
+    assert!(
+        prepared.heap_bytes() * 5 < img.as_raw().len(),
+        "premise: far below the RGB"
+    );
+
+    let src = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/template.rs"))
+        .expect("read template.rs");
+    let body = |head: &str| {
+        let start = src
+            .find(head)
+            .unwrap_or_else(|| panic!("{head} in template.rs"));
+        let open = start + src[start..].find('{').expect("a body");
+        let mut depth = 0;
+        for (i, c) in src[open..].char_indices() {
+            depth += (c == '{') as i32 - (c == '}') as i32;
+            if depth == 0 {
+                return src[open..open + i].to_string();
+            }
+        }
+        panic!("{head}: unclosed body");
+    };
+    let fields = body("pub struct MatchImage");
+    for pixels in ["RgbImage", "ImageBuffer", "Rgb<", "DynamicImage", "u8"] {
+        assert!(
+            !fields.contains(pixels),
+            "MatchImage keeps {pixels}: {fields}"
+        );
+    }
+    let methods = body("impl MatchImage");
+    for returns in [
+        "-> RgbImage",
+        "-> &RgbImage",
+        "-> Option<&RgbImage>",
+        "-> &[u8]",
+    ] {
+        assert!(
+            !methods.contains(returns),
+            "a MatchImage method returns the pixels"
+        );
+    }
 }

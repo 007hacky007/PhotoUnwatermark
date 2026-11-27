@@ -10,6 +10,10 @@
 //! scale of the mark relative to the template (1.0 = the same relative size as in the reference
 //! photo, i.e. `scale0` in native pixels). Searching at scale `k` resamples the target by `1/k`,
 //! so the template is always used at its stored resolution.
+//!
+//! A photo is brought into the reference space once, as a [`MatchImage`], and every search and
+//! score on it ([`find_in`], [`saved_score_in`], [`scores_at_in`], `pipeline::match_in`) reuses
+//! it.
 
 use crate::batch::{luma_row, sobel_magnitude};
 use crate::mask::{self, Mask};
@@ -103,6 +107,9 @@ pub enum MatchStatus {
 pub enum MatchBasis {
     /// Found by [`find`]'s template search.
     Search,
+    /// Found by [`find`]'s per-piece search (its step 3): the pieces did not match together and
+    /// were placed one by one. The transform is still the largest piece's.
+    PiecesApart,
     /// The template's saved position, trusted because the set's batch layer supports it (see
     /// `pipeline::match_photo`).
     SetPosition,
@@ -138,8 +145,9 @@ impl Transform {
 pub struct MatchResult {
     pub status: MatchStatus,
     /// Match score, 0..=1: the masked NCC of the placement that `mask` shows, the minimum over
-    /// the pieces when there are several. For [`MatchBasis::Search`] it is the best placement
-    /// found anywhere (for `NotFound`, the best of a rejected search); for
+    /// the pieces when there are several. For [`MatchBasis::Search`] and
+    /// [`MatchBasis::PiecesApart`] it is the best placement found anywhere (for `NotFound`, the
+    /// best of a rejected search); for
     /// [`MatchBasis::SetPosition`] it is the score at the saved position.
     pub confidence: f32,
     /// Image-size mask with the piece shapes at the found placement(s); empty (all 0) for
@@ -244,6 +252,9 @@ pub fn build_template(img: &RgbImage, mask: &Mask) -> WatermarkTemplate {
 /// one matching piece cannot carry a misplaced one into a wrong `Found`. The best-scoring
 /// outcome gives the status. A damaged template (undecodable shape, wrong edge size) gives
 /// `NotFound`.
+///
+/// When the per-piece search (step 3) gives the result, its basis is
+/// [`MatchBasis::PiecesApart`].
 pub fn find(t: &WatermarkTemplate, img: &RgbImage) -> MatchResult {
     find_until(t, img, &AtomicBool::new(false))
 }
@@ -253,7 +264,17 @@ pub fn find(t: &WatermarkTemplate, img: &RgbImage) -> MatchResult {
 /// it is set. Such a result says nothing about the photo, so a caller that set the flag drops
 /// it.
 pub fn find_until(t: &WatermarkTemplate, img: &RgbImage, stop: &AtomicBool) -> MatchResult {
-    let (w, h) = img.dimensions();
+    find_in(t, &MatchImage::new(img), stop)
+}
+
+/// [`find_until`] on a photo prepared for matching.
+pub fn find_in(t: &WatermarkTemplate, img: &MatchImage, stop: &AtomicBool) -> MatchResult {
+    find_on(t, &Target::new(img, stop))
+}
+
+/// The search of [`find_until`] on a photo already in the reference space.
+pub(crate) fn find_on(t: &WatermarkTemplate, target: &Target) -> MatchResult {
+    let (w, h) = (target.nw, target.nh);
     let not_found = |confidence: f32| MatchResult {
         status: MatchStatus::NotFound,
         confidence,
@@ -273,25 +294,24 @@ pub fn find_until(t: &WatermarkTemplate, img: &RgbImage, stop: &AtomicBool) -> M
         return not_found(0.0);
     };
     let (pieces, carried) = split_carried(all);
-    let target = Target::new(img, stop);
 
     let singles: Vec<Tmpl> = (0..pieces.len())
         .map(|i| Tmpl::new(&pieces, &[i]))
         .collect();
 
-    let mut best = fast_path(t, &pieces, &singles, &target);
+    let mut best = fast_path(t, &pieces, &singles, target);
     if best.as_ref().is_none_or(|b| b.score < FOUND) {
         let group = if pieces.len() == 1 {
-            search(&target, &singles[0], &[]).map(|p| Outcome::from_places(vec![(0, p)]))
+            search(target, &singles[0], &[]).map(|p| Outcome::from_places(vec![(0, p)]))
         } else {
             let all: Vec<usize> = (0..pieces.len()).collect();
             let group = Tmpl::new(&pieces, &all);
-            search(&target, &group, &[])
-                .map(|p| check_pieces(&target, &singles, group.place_pieces(&pieces, &p)))
+            search(target, &group, &[])
+                .map(|p| check_pieces(target, &singles, group.place_pieces(&pieces, &p)))
         };
         keep_better(&mut best, group);
         if pieces.len() >= 2 && best.as_ref().is_none_or(|b| b.score < UNSURE) {
-            keep_better(&mut best, Some(search_each(&target, &singles)));
+            keep_better(&mut best, Some(search_each(target, &singles)));
         }
     }
 
@@ -334,7 +354,11 @@ pub fn find_until(t: &WatermarkTemplate, img: &RgbImage, stop: &AtomicBool) -> M
         status,
         confidence,
         mask: out,
-        basis: MatchBasis::Search,
+        basis: if best.apart {
+            MatchBasis::PiecesApart
+        } else {
+            MatchBasis::Search
+        },
         transform: anchor.map(|(a, ap)| transform(a, &ap, size.0, size.1)),
     }
 }
@@ -378,17 +402,40 @@ pub fn saved_score(t: &WatermarkTemplate, img: &RgbImage) -> Option<f32> {
     saved_scores(&[t], img)?.pop()
 }
 
+/// [`saved_score`] on a photo prepared for matching.
+pub fn saved_score_in(t: &WatermarkTemplate, img: &MatchImage) -> Option<f32> {
+    saved_scores_in(&[t], img)?.pop()
+}
+
+/// Whether every one of `ts` has pieces and was learnt on a photo of native size `size`.
+fn all_fit(ts: &[&WatermarkTemplate], size: (u32, u32)) -> bool {
+    ts.iter()
+        .all(|t| size == (t.ref_w, t.ref_h) && !t.pieces.is_empty())
+}
+
 /// [`saved_score`] of each of `ts` in one photo, which is read into the reference space once.
 /// `None` when any of them is damaged or of another size than `img`.
 pub fn saved_scores(ts: &[&WatermarkTemplate], img: &RgbImage) -> Option<Vec<f32>> {
-    if ts
-        .iter()
-        .any(|t| img.dimensions() != (t.ref_w, t.ref_h) || t.pieces.is_empty())
-    {
+    if !all_fit(ts, img.dimensions()) {
+        return None;
+    }
+    saved_scores_in(ts, &MatchImage::new(img))
+}
+
+/// [`saved_scores`] on a photo prepared for matching.
+pub fn saved_scores_in(ts: &[&WatermarkTemplate], img: &MatchImage) -> Option<Vec<f32>> {
+    if !all_fit(ts, img.native_size()) {
         return None;
     }
     let never = AtomicBool::new(false);
-    let target = Target::new(img, &never);
+    saved_scores_on(ts, &Target::new(img, &never))
+}
+
+/// [`saved_scores`] on a photo already in the reference space.
+pub(crate) fn saved_scores_on(ts: &[&WatermarkTemplate], target: &Target) -> Option<Vec<f32>> {
+    if !all_fit(ts, (target.nw, target.nh)) {
+        return None;
+    }
     ts.iter()
         .map(|t| {
             let all = t
@@ -400,7 +447,7 @@ pub fn saved_scores(ts: &[&WatermarkTemplate], img: &RgbImage) -> Option<Vec<f32
             let singles: Vec<Tmpl> = (0..pieces.len())
                 .map(|i| Tmpl::new(&pieces, &[i]))
                 .collect();
-            fast_path(t, &pieces, &singles, &target).map(|o| o.score.clamp(0.0, 1.0))
+            fast_path(t, &pieces, &singles, target).map(|o| o.score.clamp(0.0, 1.0))
         })
         .collect()
 }
@@ -411,15 +458,39 @@ pub fn saved_scores(ts: &[&WatermarkTemplate], img: &RgbImage) -> Option<Vec<f32
 /// one was found. `None` when any of them is damaged, of another size than `img`, or placed
 /// outside it.
 pub fn scores_at(ts: &[&WatermarkTemplate], img: &RgbImage, at: Transform) -> Option<Vec<f32>> {
-    if ts
-        .iter()
-        .any(|t| img.dimensions() != (t.ref_w, t.ref_h) || t.pieces.is_empty())
-        || !(at.scale_x > 0.0 && at.scale_y > 0.0 && at.dx.is_finite() && at.dy.is_finite())
-    {
+    if !all_fit(ts, img.dimensions()) || !placeable(at) {
+        return None;
+    }
+    scores_at_in(ts, &MatchImage::new(img), at)
+}
+
+/// [`scores_at`] on a photo prepared for matching.
+pub fn scores_at_in(
+    ts: &[&WatermarkTemplate],
+    img: &MatchImage,
+    at: Transform,
+) -> Option<Vec<f32>> {
+    if !all_fit(ts, img.native_size()) || !placeable(at) {
         return None;
     }
     let never = AtomicBool::new(false);
-    let target = Target::new(img, &never);
+    scores_at_on(ts, &Target::new(img, &never), at)
+}
+
+/// Whether `at` can place a template: positive scales and finite shifts.
+fn placeable(at: Transform) -> bool {
+    at.scale_x > 0.0 && at.scale_y > 0.0 && at.dx.is_finite() && at.dy.is_finite()
+}
+
+/// [`scores_at`] on a photo already in the reference space.
+pub(crate) fn scores_at_on(
+    ts: &[&WatermarkTemplate],
+    target: &Target,
+    at: Transform,
+) -> Option<Vec<f32>> {
+    if !all_fit(ts, (target.nw, target.nh)) || !placeable(at) {
+        return None;
+    }
     ts.iter()
         .map(|t| {
             let all = t
@@ -448,7 +519,7 @@ pub fn scores_at(ts: &[&WatermarkTemplate], img: &RgbImage, at: Transform) -> Op
 
 /// The template's pieces drawn at their saved position and scale 1 into a `t.ref_w` x `t.ref_h`
 /// mask. `None` for a damaged template.
-pub(crate) fn saved_placement(t: &WatermarkTemplate) -> Option<Mask> {
+pub fn saved_placement(t: &WatermarkTemplate) -> Option<Mask> {
     let (w, h) = (t.ref_w, t.ref_h);
     if w == 0 || h == 0 || t.pieces.is_empty() {
         return None;
@@ -563,12 +634,59 @@ fn edge_rect(rel: [f32; 4], ref_w: u32, ref_h: u32) -> (usize, usize, usize, usi
     (x, y, w, h)
 }
 
-/// `img` resized (antialiased) to `ww` x `wh`, as matching sees it before taking its luma.
+/// `img` resized (antialiased) to `ww` x `wh`, as matching sees it before taking its luma: a
+/// photo at least twice as large as that on both axes is first box-averaged by the whole factor
+/// `f = max(1, floor(min(width / ww, height / wh) / 2))`, then resized with a triangle filter.
+/// The box keeps the triangle's work small on large photos and leaves at least twice the target
+/// size for it to filter. A photo already at `ww` x `wh` is not resized. Templates, the set's
+/// edges and the photos searched are all reduced this way.
 pub(crate) fn working_rgb(img: &RgbImage, ww: usize, wh: usize) -> RgbImage {
-    imageops::resize(img, ww as u32, wh as u32, FilterType::Triangle)
+    let (nw, nh) = img.dimensions();
+    if (nw as usize, nh as usize) == (ww, wh) {
+        return img.clone();
+    }
+    let ratio = (nw as f64 / ww as f64).min(nh as f64 / wh as f64);
+    let f = ((ratio / 2.0).floor() as u32).max(1);
+    if f == 1 {
+        return imageops::resize(img, ww as u32, wh as u32, FilterType::Triangle);
+    }
+    imageops::resize(
+        &box_average(img, f),
+        ww as u32,
+        wh as u32,
+        FilterType::Triangle,
+    )
 }
 
-/// ITU-R 601 luma of `img` resized (antialiased) to `ww` x `wh`.
+/// `img` averaged over blocks of `f` x `f` pixels, rounded; the last `width % f` columns and
+/// `height % f` rows, which make no whole block, are left out.
+fn box_average(img: &RgbImage, f: u32) -> RgbImage {
+    let (nw, nh) = img.dimensions();
+    let (bw, bh) = ((nw / f) as usize, (nh / f) as usize);
+    let (f, stride) = (f as usize, nw as usize * 3);
+    let src = img.as_raw();
+    let n = (f * f) as u32;
+    let mut out = vec![0u8; bw * bh * 3];
+    let mut acc = vec![0u32; bw * 3];
+    for (j, dst) in out.chunks_exact_mut(bw * 3).enumerate() {
+        acc.fill(0);
+        for row in src[j * f * stride..].chunks_exact(stride).take(f) {
+            for (i, a) in acc.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                for px in row[i * f * 3..(i + 1) * f * 3].as_chunks::<3>().0 {
+                    a[0] += px[0] as u32;
+                    a[1] += px[1] as u32;
+                    a[2] += px[2] as u32;
+                }
+            }
+        }
+        for (d, a) in dst.iter_mut().zip(&acc) {
+            *d = ((a + n / 2) / n) as u8;
+        }
+    }
+    RgbImage::from_raw(bw as u32, bh as u32, out).expect("sized buffer")
+}
+
+/// ITU-R 601 luma of `img` reduced to `ww` x `wh` (see [`working_rgb`]).
 fn working_luma(img: &RgbImage, ww: usize, wh: usize) -> Vec<f32> {
     let resized;
     let src = if img.dimensions() == (ww as u32, wh as u32) {
@@ -577,14 +695,102 @@ fn working_luma(img: &RgbImage, ww: usize, wh: usize) -> Vec<f32> {
         resized = working_rgb(img, ww, wh);
         &resized
     };
-    let mut luma = vec![0f32; ww * wh];
-    for (dst, row) in luma
-        .chunks_exact_mut(ww)
-        .zip(src.as_raw().chunks_exact(ww * 3))
-    {
-        luma_row(row, dst);
+    luma_of(src)
+}
+
+/// ITU-R 601 luma of `img`, row-major.
+fn luma_of(img: &RgbImage) -> Vec<f32> {
+    let w = img.width() as usize;
+    let mut luma = vec![0f32; w * img.height() as usize];
+    if w > 0 {
+        for (dst, row) in luma
+            .chunks_exact_mut(w)
+            .zip(img.as_raw().chunks_exact(w * 3))
+        {
+            luma_row(row, dst);
+        }
     }
     luma
+}
+
+/// ITU-R 601 luma of `img` resized to `ww` x `wh` with a plain triangle filter (not resized
+/// when it already has that size): how matching reduced photos before [`working_rgb`] boxed
+/// large ones first. For tests.
+#[doc(hidden)]
+pub fn triangle_luma(img: &RgbImage, ww: usize, wh: usize) -> Vec<f32> {
+    if img.dimensions() == (ww as u32, wh as u32) {
+        return luma_of(img);
+    }
+    luma_of(&imageops::resize(
+        img,
+        ww as u32,
+        wh as u32,
+        FilterType::Triangle,
+    ))
+}
+
+/// Luma is kept at this many steps per grey level.
+const LUMA_STEPS: f32 = 128.0;
+
+/// A photo as matching sees it: its native (upright) size and its luma in the reference space
+/// (long side 1536), x 128 and rounded, two bytes per pixel. The photo's pixels are not kept, so
+/// a set of photos can be held prepared and matched again by every template and round without
+/// decoding or reducing them again. Edges are worked out from the luma when a search starts.
+#[derive(Debug, Clone)]
+pub struct MatchImage {
+    nw: u32,
+    nh: u32,
+    w: usize,
+    h: usize,
+    luma: Vec<u16>,
+}
+
+impl MatchImage {
+    /// `img` reduced to the reference space (see `working_rgb`): the luma of every pixel
+    /// within 1/256 of a grey level.
+    pub fn new(img: &RgbImage) -> MatchImage {
+        let (nw, nh) = img.dimensions();
+        if nw == 0 || nh == 0 {
+            return MatchImage {
+                nw,
+                nh,
+                w: 0,
+                h: 0,
+                luma: Vec::new(),
+            };
+        }
+        let (w, h) = ref_dims(nw, nh);
+        let resized;
+        let src = if (nw as usize, nh as usize) == (w, h) {
+            img
+        } else {
+            resized = working_rgb(img, w, h);
+            &resized
+        };
+        let mut luma = Vec::with_capacity(w * h);
+        let mut row_luma = vec![0f32; w];
+        for row in src.as_raw().chunks_exact(w * 3) {
+            luma_row(row, &mut row_luma);
+            luma.extend(row_luma.iter().map(|v| (v * LUMA_STEPS).round() as u16));
+        }
+        MatchImage { nw, nh, w, h, luma }
+    }
+
+    /// Native (upright) size of the photo.
+    pub fn native_size(&self) -> (u32, u32) {
+        (self.nw, self.nh)
+    }
+
+    /// Bytes this holds on the heap.
+    pub fn heap_bytes(&self) -> usize {
+        self.luma.capacity() * std::mem::size_of::<u16>()
+    }
+
+    /// Luma at `(x, y)` of the reference space, in grey levels. For tests.
+    #[doc(hidden)]
+    pub fn luma_at(&self, x: u32, y: u32) -> f32 {
+        self.luma[y as usize * self.w + x as usize] as f32 / LUMA_STEPS
+    }
 }
 
 fn encode_png(m: &Mask) -> Vec<u8> {
@@ -789,6 +995,8 @@ struct Outcome {
     places: Vec<(usize, Placement)>,
     /// The pieces' geometry is inconsistent: the result may be `Unsure` but never `Found`.
     unsure_at_most: bool,
+    /// The pieces were searched for one by one ([`MatchBasis::PiecesApart`]).
+    apart: bool,
 }
 
 impl Outcome {
@@ -801,6 +1009,7 @@ impl Outcome {
             score,
             places,
             unsure_at_most: false,
+            apart: false,
         }
     }
 }
@@ -821,8 +1030,9 @@ fn overlaps(a: &[f32; 4], b: &[f32; 4]) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
 }
 
-/// The photo being searched, in reference space.
-struct Target<'a> {
+/// The photo being searched, in reference space: a [`MatchImage`] with its edges, built once per
+/// photo and shared by every score and search on it.
+pub(crate) struct Target<'a> {
     nw: u32,
     nh: u32,
     w: usize,
@@ -834,14 +1044,13 @@ struct Target<'a> {
 }
 
 impl<'a> Target<'a> {
-    fn new(img: &RgbImage, stop: &'a AtomicBool) -> Self {
-        let (nw, nh) = img.dimensions();
-        let (w, h) = ref_dims(nw, nh);
-        let luma = working_luma(img, w, h);
+    pub(crate) fn new(img: &MatchImage, stop: &'a AtomicBool) -> Self {
+        let (w, h) = (img.w, img.h);
+        let luma: Vec<f32> = img.luma.iter().map(|&v| v as f32 / LUMA_STEPS).collect();
         let edges = sobel_magnitude(&luma, w, h);
         Self {
-            nw,
-            nh,
+            nw: img.nw,
+            nh: img.nh,
             w,
             h,
             luma,
@@ -1001,6 +1210,7 @@ fn search_each(target: &Target, singles: &[Tmpl]) -> Outcome {
                     score: f32::NEG_INFINITY,
                     places,
                     unsure_at_most: true,
+                    apart: true,
                 };
             }
         }
@@ -1009,6 +1219,7 @@ fn search_each(target: &Target, singles: &[Tmpl]) -> Outcome {
     ks.sort_by(f32::total_cmp);
     let median = ks[ks.len() / 2];
     let mut o = Outcome::from_places(places);
+    o.apart = true;
     o.unsure_at_most = ks
         .iter()
         .any(|k| (k / median - 1.0).abs() > MAX_SCALE_SPREAD);

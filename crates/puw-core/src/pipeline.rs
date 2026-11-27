@@ -39,8 +39,8 @@ use crate::image_io::{LoadedPhoto, load, save_result, upright_size};
 use crate::inpaint::{Progress, inpaint};
 use crate::mask::{self, Mask, is_empty};
 use crate::template::{
-    self, MatchBasis, MatchResult, MatchStatus, Transform, WatermarkTemplate, find_until,
-    saved_placement,
+    self, MatchBasis, MatchImage, MatchResult, MatchStatus, Target, Transform, WatermarkTemplate,
+    find_on, saved_placement,
 };
 use crate::{Error, Result};
 use image::RgbImage;
@@ -818,6 +818,13 @@ impl PositionPrior {
         &self.scored
     }
 
+    /// Whether, without support, the score at the saved position may still place a photo there
+    /// as `Unsure` (see [`match_with`]). For tests.
+    #[doc(hidden)]
+    pub fn speaks(&self) -> bool {
+        self.speaks
+    }
+
     fn result(&self, status: MatchStatus, score: f32) -> MatchResult {
         MatchResult {
             status,
@@ -837,11 +844,14 @@ pub fn match_photo(t: &WatermarkTemplate, img: &RgbImage, layers: &SetLayers) ->
     match_with(t, prior.as_ref(), img, &AtomicBool::new(false))
 }
 
-/// [`find_until`] with the set's position `prior` (see [`PositionPrior`]).
+/// [`find_until`](template::find_until) with the set's position `prior` (see [`PositionPrior`]):
+/// [`match_in`] on `img` prepared for matching.
 ///
 /// Without a prior, or for a photo of another size than the template's reference, this is
-/// [`find_until`]. Otherwise the score at the saved position ([`template::saved_score`] of the
-/// cut template, +-2 px, scale 1) and the set's support decide.
+/// [`find_until`](template::find_until), but a result of the search that placed the pieces
+/// apart ([`MatchBasis::PiecesApart`]) is never `Found` (see below). Otherwise the score at the
+/// saved position ([`template::saved_score`] of the cut template, +-2 px, scale 1) and the set's
+/// support decide.
 ///
 /// When the set backs the position (see [`PositionPrior`]), no search unless the score is low:
 /// - At least [`PRIOR_FOUND`], every part of the layer at least [`PRIOR_UNSURE`], and the set
@@ -864,23 +874,40 @@ pub fn match_photo(t: &WatermarkTemplate, img: &RgbImage, layers: &SetLayers) ->
 /// only when the scored template scores higher there than at the saved position
 /// ([`template::scores_at`]), like for like.
 ///
+/// When the search placed the pieces of the drawing apart ([`MatchBasis::PiecesApart`]: they did
+/// not match together), its result is returned held back, `Unsure` at most, and never the saved
+/// position over it: the person places such a photo.
+///
 /// A set-position result has basis [`MatchBasis::SetPosition`], the score as its confidence,
 /// the saved placement of the whole template as its mask and [`Transform::IDENTITY`].
 ///
-/// Once `stop` is set the result means nothing (see [`find_until`]).
+/// Once `stop` is set the result means nothing (see [`find_until`](template::find_until)).
 pub fn match_with(
     t: &WatermarkTemplate,
     prior: Option<&PositionPrior>,
     img: &RgbImage,
     stop: &AtomicBool,
 ) -> MatchResult {
-    let prior = prior.filter(|p| p.placed.dimensions() == img.dimensions());
+    match_in(t, prior, &MatchImage::new(img), stop)
+}
+
+/// [`match_with`] on a photo prepared for matching. The scores at the saved position, the
+/// search and the scores where the search placed the drawing all use one copy of the photo in
+/// the reference space, made here once.
+pub fn match_in(
+    t: &WatermarkTemplate,
+    prior: Option<&PositionPrior>,
+    img: &MatchImage,
+    stop: &AtomicBool,
+) -> MatchResult {
+    let target = Target::new(img, stop);
+    let prior = prior.filter(|p| p.placed.dimensions() == img.native_size());
     let scored = prior.and_then(|p| {
         let all: Vec<&WatermarkTemplate> = std::iter::once(&p.scored).chain(&p.parts).collect();
-        template::saved_scores(&all, img).map(|s| (p, s))
+        template::saved_scores_on(&all, &target).map(|s| (p, s))
     });
     let Some((p, scores)) = scored else {
-        return find_until(t, img, stop);
+        return apart_held(find_on(t, &target));
     };
     let score = scores[0];
     let weakest = scores.iter().copied().fold(score, f32::min);
@@ -891,7 +918,7 @@ pub fn match_with(
         if score >= PRIOR_UNSURE {
             return p.result(MatchStatus::Unsure, score);
         }
-        return held_back(find_until(t, img, stop), p);
+        return held_back(find_on(t, &target), p);
     }
     // The set does not back the saved position: the search decides, held back to `Unsure`.
     // The saved position stands only where the set speaks for it and the search finds no
@@ -899,12 +926,16 @@ pub fn match_with(
     // scored where the search put the drawing and compared with its score here. The search's
     // own score is not compared: it scores the whole drawing, mostly scene, and on photos of
     // one shoot it follows the scene where it moved between shots.
-    let found = find_until(t, img, stop);
+    let found = find_on(t, &target);
+    // Pieces placed apart are never covered by the saved position: the person places them.
+    if found.basis == MatchBasis::PiecesApart {
+        return held_back(found, p);
+    }
     let elsewhere = found.status != MatchStatus::NotFound
         && overlap(&found.mask, &p.placed) < PRIOR_AGREE
         && found
             .transform
-            .and_then(|at| template::scores_at(&[&p.scored], img, at))
+            .and_then(|at| template::scores_at_on(&[&p.scored], &target, at))
             .is_some_and(|s| s[0] > score);
     if score >= PRIOR_UNSURE && p.speaks && !elsewhere {
         return p.result(MatchStatus::Unsure, score);
@@ -913,15 +944,31 @@ pub fn match_with(
 }
 
 /// `found` (a search result) under the set's `prior`: a `Found` is `Unsure` when no photo may be
-/// `Found` through the prior ([`PositionPrior::supports`]), or when it does not overlap the
-/// saved placement by at least [`PRIOR_AGREE`].
+/// `Found` through the prior ([`PositionPrior::supports`]), when it does not overlap the
+/// saved placement by at least [`PRIOR_AGREE`], or when its pieces were placed apart.
 fn held_back(mut found: MatchResult, prior: &PositionPrior) -> MatchResult {
     if found.status == MatchStatus::Found
         && (!prior.supports() || overlap(&found.mask, &prior.placed) < PRIOR_AGREE)
     {
         found.status = MatchStatus::Unsure;
     }
+    apart_held(found)
+}
+
+/// `found` (a search result), `Unsure` instead of `Found` when its pieces were placed apart
+/// ([`MatchBasis::PiecesApart`]).
+fn apart_held(mut found: MatchResult) -> MatchResult {
+    if found.basis == MatchBasis::PiecesApart && found.status == MatchStatus::Found {
+        found.status = MatchStatus::Unsure;
+    }
     found
+}
+
+/// `path` read (see [`load`]) and prepared for matching: only its luma in the reference space
+/// is kept, and the photo's full-size pixels are dropped before this returns.
+pub fn prepare(path: &Path) -> Result<MatchImage> {
+    let photo = load(path)?;
+    Ok(MatchImage::new(&photo.rgb))
 }
 
 /// Share of the pixels set in both masks among those set in either.
