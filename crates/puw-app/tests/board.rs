@@ -136,6 +136,47 @@ fn drop_onto_its_own_group_settles_it() {
     assert_eq!(f.core.board().unsure, 0);
 }
 
+/// A move that changes nothing pushes no undo step, so Undo never does nothing once.
+#[test]
+fn moves_that_change_nothing_are_no_undo_step() {
+    let f = fixture(None);
+    let ids = fixed(&f.core);
+    f.core.move_photos(&[], MoveTo::NotGrouped).unwrap();
+    f.core.move_photos(&ids[5..6], MoveTo::NotGrouped).unwrap();
+    assert!(!f.core.board().can_undo);
+    new_group(&f.core, &ids[..2]);
+    assert!(f.core.undo_move().unwrap());
+    assert!(!f.core.board().can_undo);
+    new_group(&f.core, &ids[..2]);
+    let steps = || std::iter::from_fn(|| f.core.undo_move().unwrap().then_some(())).count();
+    let g = f.core.board().groups[0].number;
+    // Dropped where matching did not find it: a "?" until it is looked at.
+    f.core.show_photo(ids[1]).unwrap();
+    // Dropped onto its own row with no "?", a move by nothing, a spot set to where it is.
+    f.core.move_photos(&ids[1..2], MoveTo::Group(g)).unwrap();
+    f.core.move_all(g, Spot::IDENTITY).unwrap();
+    f.core.set_spot(g, ids[1], Spot::IDENTITY).unwrap();
+    f.core.reset_spot(g, ids[1]).unwrap();
+    assert_eq!(steps(), 1, "only the new group");
+    // A "?" settled by a drop onto its own row is a step: Undo brings the "?" back.
+    let g = new_group(&f.core, &ids[..1]);
+    f.core
+        .place_for_tests(ids[2], g, Spot::shift(30.0, 0.0), true);
+    assert!(photo(&f.core, ids[2]).unwrap().1.unsure);
+    f.core.move_photos(&ids[2..3], MoveTo::Group(g)).unwrap();
+    assert!(!photo(&f.core, ids[2]).unwrap().1.unsure);
+    assert!(f.core.undo_move().unwrap());
+    assert!(photo(&f.core, ids[2]).unwrap().1.unsure);
+    // A step whose only photo left the list goes with it.
+    f.core.move_photos(&ids[6..7], MoveTo::Group(g)).unwrap();
+    assert!(f.core.undo_move().unwrap());
+    f.core.move_photos(&ids[6..7], MoveTo::Group(g)).unwrap();
+    f.core.remove_photo(ids[6]).unwrap();
+    assert_eq!(steps(), 1, "only the new group");
+    assert!(!f.core.board().can_undo);
+    assert_counts(&f.core);
+}
+
 #[test]
 fn drop_back_uses_the_found_spot() {
     let f = fixture(None);
@@ -609,6 +650,50 @@ fn save_group_rules() {
     assert_counts(&f.core);
 }
 
+/// "Move drawing on all photos" moves what Save stores: the saved drawing sits at the moved place.
+#[test]
+fn save_group_stores_a_moved_drawing() {
+    let f = fixture(None);
+    let ids = fixed(&f.core);
+    let n = new_group(&f.core, &ids[..2]);
+    truth_shape(&f.core, n, "00");
+    let at = |id: &str| {
+        let w = Library::open(&f.dirs.watermarks)
+            .unwrap()
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|w| w.id == id)
+            .unwrap();
+        let placed = puw_core::saved_placement(&w.template).unwrap();
+        let r = puw_core::mask::bbox(&placed).unwrap();
+        (r.left(), r.top(), r.width(), r.height())
+    };
+    let before = f.core.save_group(n, "Before").unwrap();
+    // The fixed photos are below the edit size: edit pixels are native pixels.
+    f.core.move_all(n, Spot::shift(40.0, 20.0)).unwrap();
+    let after = f.core.save_group(n, "After").unwrap();
+    let (b, a) = (at(&before), at(&after));
+    assert!(
+        (a.0 - b.0 - 40).abs() <= 1 && (a.1 - b.1 - 20).abs() <= 1,
+        "{b:?} then {a:?}"
+    );
+    assert_eq!((a.2, a.3), (b.2, b.3));
+    // Undo puts the drawing, and what Save stores, back.
+    assert!(f.core.undo_move().unwrap());
+    let again = f.core.save_group(n, "Again").unwrap();
+    assert_eq!(at(&again), b);
+    // Moved before anything was learned: learned at the moved place, and undone the same way.
+    truth_shape(&f.core, n, "01");
+    truth_shape(&f.core, n, "00");
+    f.core.move_all(n, Spot::shift(40.0, 20.0)).unwrap();
+    let moved = f.core.save_group(n, "Moved").unwrap();
+    assert_eq!(at(&moved), a);
+    assert!(f.core.undo_move().unwrap());
+    let back = f.core.save_group(n, "Back").unwrap();
+    assert_eq!(at(&back), b);
+}
+
 #[test]
 fn an_edited_saved_group_saves_as_a_new_one() {
     let f = fixture(None);
@@ -860,4 +945,36 @@ fn clean_area_at_native_size_beyond_the_edit_size() {
     );
     // The frame photo is unchanged.
     near_px(f.core.clean_bounds_for_tests(ids[0]).unwrap(), want);
+    // "Move drawing on all photos" by (-40, 30) edit pixels: that much in native pixels on
+    // every photo, on top of its own spot, and it reads back in edit pixels.
+    f.core.move_all(n, Spot::shift(-40.0, 30.0)).unwrap();
+    near_px(
+        f.core.clean_bounds_for_tests(ids[0]).unwrap(),
+        [960.0 * scale, 830.0 * scale, 600.0 * scale, 200.0 * scale],
+    );
+    near_px(
+        f.core.clean_bounds_for_tests(ids[1]).unwrap(),
+        [1060.0 * scale, 880.0 * scale, 600.0 * scale, 200.0 * scale],
+    );
+    let (_, p) = photo(&f.core, ids[0]).unwrap();
+    assert!(
+        near(&p.spot, &Spot::shift(-40.0, 30.0), 0.05),
+        "{:?}",
+        p.spot
+    );
+    let (_, p) = photo(&f.core, ids[1]).unwrap();
+    assert!(
+        near(&p.spot, &Spot::shift(60.0, 80.0), 0.05),
+        "{:?}",
+        p.spot
+    );
+    // A resize about the shape's middle (1300, 900) keeps that point and doubles the box.
+    let grow = Spot::shift(-1300.0, -900.0)
+        .then(&Spot::scale(2.0, 2.0))
+        .then(&Spot::shift(1300.0, 900.0));
+    f.core.move_all(n, grow).unwrap();
+    near_px(
+        f.core.clean_bounds_for_tests(ids[0]).unwrap(),
+        [660.0 * scale, 730.0 * scale, 1200.0 * scale, 400.0 * scale],
+    );
 }

@@ -6,7 +6,7 @@ use std::io::Cursor;
 use image::{ImageFormat, RgbImage, imageops};
 use puw_core::mask::{self, Mask};
 use puw_core::template::main_bbox;
-use puw_core::{Library, SavedWatermark, WatermarkTemplate, load, saved_placement};
+use puw_core::{Library, SavedWatermark, WatermarkTemplate, build_template, load, saved_placement};
 use serde::Serialize;
 use time::Date;
 
@@ -82,9 +82,11 @@ fn watermark_picture(rgb: RgbImage, area: Mask, template: &WatermarkTemplate) ->
 
 impl AppCore {
     /// Saves board group `group`'s drawing under `name` (trimmed; an empty name is refused)
-    /// and returns the new id: the template learned from it (made now when the group has
-    /// none yet) with a picture of the frame photo around the watermark, tinted. An edited
-    /// saved group is saved as a new one and the old one stays.
+    /// and returns the new id: a template of the drawing where it sits now on the photo the
+    /// group's drawing was learned on (learned now when the group has none yet), so a drawing
+    /// moved with "Move drawing on all photos" is saved at the moved place, with a picture of
+    /// that photo around the watermark, tinted. An edited saved group is saved as a new one and
+    /// the old one stays.
     ///
     /// It reads photos and the library, so it is a job ([`AppError::FindingRuns`] while finding
     /// runs). Fails with [`AppError::NothingToRemove`] for an unknown group, one with an empty
@@ -106,7 +108,7 @@ impl AppCore {
         }
         // What the group has now: the shape may have been changed while the template was made,
         // and then there is nothing learned from it (the person saves again).
-        let (learned, shape, to_photo, path) = {
+        let (shape, to_photo, path) = {
             let s = self.session();
             let g = s.board.group(group)?;
             let learned = g.learned.clone().ok_or(AppError::NothingToRemove)?;
@@ -116,19 +118,20 @@ impl AppCore {
                 (None, Some((id, path))) if *id == on => path.clone(),
                 _ => return Err(not_found("the photo the watermark was learned on is gone")),
             };
-            (
-                learned.clone(),
-                g.shape.clone(),
-                g.to_photo(&learned.spot),
-                path,
-            )
+            (g.shape.clone(), g.to_photo(&learned.spot), path)
         };
         job.check()?;
         let rgb = load(&path)?.rgb;
         let (w, h) = rgb.dimensions();
         let area = shape.warp(&to_photo, w, h).to_full();
-        let png = watermark_picture(rgb, area, &learned.template)?;
-        let saved = SavedWatermark::new(name, (*learned.template).clone(), png);
+        // Built as matching learns it, at the learned spot: the same template unless the drawing
+        // was moved on all photos since, then the one at the moved place.
+        let template = build_template(&rgb, &area);
+        if template.pieces.is_empty() {
+            return Err(AppError::NothingToRemove);
+        }
+        let png = watermark_picture(rgb, area, &template)?;
+        let saved = SavedWatermark::new(name, template, png);
         Library::open(&self.dirs.watermarks)?.save(&saved)?;
         Ok(saved.id)
     }

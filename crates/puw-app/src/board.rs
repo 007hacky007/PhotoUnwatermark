@@ -44,9 +44,12 @@ pub(crate) struct SavedFrom {
     pub name: String,
 }
 
-/// What matching learned from a group's shape: the template was built on photo `on` with the
-/// shape at `spot`. A match transform `T` gives the spot `spot.then(&from_transform(T))`. For a
-/// saved watermark used as it is, `on` is `None` and `spot` the identity.
+/// What matching learned from a group's shape: the template was built on photo `on`, and `spot`
+/// is where the group's drawing sits on that photo (frame native pixels to its native pixels). A
+/// match transform `T` gives the spot `spot.then(&from_transform(T))`. "Move drawing on all
+/// photos" moves `spot` with the members, so photos found later land at the moved place; a move
+/// on one photo leaves it. For a saved watermark used as it is, `on` is `None` and `spot` the
+/// identity.
 #[derive(Debug, Clone)]
 pub(crate) struct Learned {
     pub on: Option<PhotoId>,
@@ -62,7 +65,8 @@ pub(crate) struct Group {
     pub shape: Arc<Area>,
     pub saved: Option<SavedFrom>,
     pub edited: bool,
-    /// Dropped whenever the shape changes, and only then.
+    /// Dropped whenever the shape changes, and only then; "Move drawing on all photos" moves its
+    /// spot.
     pub learned: Option<Learned>,
 }
 
@@ -124,6 +128,9 @@ pub(crate) struct UndoStep {
     photos: Vec<(PhotoId, Option<Member>)>,
     current: Option<u32>,
     created: Vec<u32>,
+    /// "Move drawing on all photos": the group and the move (frame native pixels), which also
+    /// moved its learned spot.
+    moved_all: Option<(u32, Spot)>,
 }
 
 impl UndoStep {
@@ -132,7 +139,22 @@ impl UndoStep {
             photos: Vec::new(),
             current,
             created: Vec::new(),
+            moved_all: None,
         }
+    }
+
+    /// The action changed something on the board: a group was made, or a photo's place, spot
+    /// or mark is not what the step holds.
+    fn changed_since(&self, members: &HashMap<PhotoId, Member>) -> bool {
+        !self.created.is_empty()
+            || self
+                .photos
+                .iter()
+                .any(|(id, before)| members.get(id) != before.as_ref())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.photos.is_empty() && self.created.is_empty()
     }
 }
 
@@ -151,7 +173,8 @@ pub(crate) struct Board {
     pub found: HashMap<(PhotoId, u32), (Spot, f32)>,
     pub undo: Vec<UndoStep>,
     pub finding: bool,
-    /// Groups the person emptied while finding runs: finding adds no more photos to them.
+    /// Groups the person emptied while finding runs: finding adds no more photos to them, until
+    /// an undo puts photos back into one.
     pub closed: HashSet<u32>,
     pub revision: u64,
 }
@@ -365,12 +388,21 @@ impl Board {
         self.push_undo(step);
     }
 
-    /// Takes back the last action of the person. False when there is none.
+    /// Takes back the last action of the person. False when there is none. A group that gets
+    /// photos back is open to finding again.
     pub fn undo_move(&mut self) -> bool {
         let Some(step) = self.undo.pop() else {
             return false;
         };
         let emptied = self.groups_of(step.photos.iter().map(|p| p.0));
+        if let Some((n, delta)) = step.moved_all
+            && let Some(back) = delta.inverse()
+            && let Ok(g) = self.group_mut(n)
+            && let Some(l) = &mut g.learned
+        {
+            l.spot = back.then(&l.spot);
+        }
+        let ids: Vec<PhotoId> = step.photos.iter().map(|p| p.0).collect();
         for (id, before) in step.photos {
             match before {
                 Some(m) => {
@@ -387,6 +419,9 @@ impl Board {
             if !self.members.values().any(|m| m.group == n) {
                 self.groups.retain(|g| g.number != n);
             }
+        }
+        for n in self.groups_of(ids) {
+            self.closed.remove(&n);
         }
         self.close_emptied(emptied);
         self.bump();
@@ -473,7 +508,10 @@ impl Board {
         }
         self.owned.extend(ids.iter().copied());
         self.close_emptied(emptied);
-        self.push_undo(step);
+        // A move that changed nothing (no photo, a photo dropped where it is) is no undo step.
+        if step.changed_since(&self.members) {
+            self.push_undo(step);
+        }
         self.bump();
         Ok(if matches!(to, MoveTo::NewGroup) {
             target
@@ -570,10 +608,12 @@ impl Board {
         self.groups.iter().any(|g| g.number == n) && !self.closed.contains(&n)
     }
 
-    /// Settles the "?" of group `n`'s frame photo `id` once its matching pass ended: the frame
-    /// of a drawing finding made from its own guess stays a "?" unless another photo joined it
-    /// as Found or as a yellow check (photos the person placed do not count). A frame photo the
-    /// person moved or settled is left as it is. True when its mark changed.
+    /// Settles the "?" of group `n`'s frame photo `id` once a matching pass of the group ended:
+    /// the frame of a drawing finding made from its own guess has a "?" from the start, and it
+    /// stays unless another photo joined the group as Found or as a yellow check (photos the
+    /// person placed do not count). A frame photo with no "?" is left as it is: a later pass
+    /// never puts one back. So is a frame photo the person moved or settled. True when its mark
+    /// changed.
     pub fn settle_frame(&mut self, n: u32, id: PhotoId) -> bool {
         if self.owned.contains(&id) {
             return false;
@@ -585,10 +625,10 @@ impl Board {
         let Some(m) = self.members.get_mut(&id).filter(|m| m.group == n) else {
             return false;
         };
-        if m.unsure != confirmed && !m.likely {
+        if !m.unsure || !confirmed {
             return false;
         }
-        m.unsure = !confirmed;
+        m.unsure = false;
         m.likely = false;
         self.bump();
         true
@@ -717,7 +757,7 @@ impl Board {
         let frame = self.group(n)?.frame.size;
         self.member_of(n, id)?;
         let native = Spot::from_edit(&edit, frame, size_of(photos, id)?);
-        self.change_spots(&[id], |m| m.spot = native);
+        self.change_spots(&[id], |m| m.spot = native, None);
         Ok(())
     }
 
@@ -725,11 +765,13 @@ impl Board {
     pub fn reset_spot(&mut self, n: u32, id: PhotoId) -> Result<()> {
         self.group(n)?;
         self.member_of(n, id)?;
-        self.change_spots(&[id], |m| m.spot = m.start);
+        self.change_spots(&[id], |m| m.spot = m.start, None);
         Ok(())
     }
 
-    /// Moves every photo of group `n` by `delta`, given in the frame's edit pixels.
+    /// Moves every photo of group `n` by `delta`, given in the frame's edit pixels, and the
+    /// group's learned spot with them, so the photos matching finds later land at the moved
+    /// place too.
     pub fn move_all(&mut self, n: u32, delta: Spot) -> Result<()> {
         let frame = self.group(n)?.frame.size;
         let native = Spot::from_edit(&delta, frame, frame);
@@ -740,20 +782,33 @@ impl Board {
             .map(|(&id, _)| id)
             .collect();
         if !ids.is_empty() {
-            self.change_spots(&ids, |m| m.spot = native.then(&m.spot));
+            self.change_spots(&ids, |m| m.spot = native.then(&m.spot), Some((n, native)));
         }
         Ok(())
     }
 
-    fn change_spots(&mut self, ids: &[PhotoId], f: impl Fn(&mut Member)) {
-        let step = self.step_for(ids);
+    /// Changes the spots of photos `ids` with `f` as one undo step (none when no spot changed).
+    /// `all`: the move of "Move drawing on all photos", carried into the group's learned spot.
+    fn change_spots(&mut self, ids: &[PhotoId], f: impl Fn(&mut Member), all: Option<(u32, Spot)>) {
+        let mut step = self.step_for(ids);
         for id in ids {
             if let Some(m) = self.members.get_mut(id) {
                 f(m);
             }
         }
         self.owned.extend(ids.iter().copied());
-        self.push_undo(step);
+        if step.changed_since(&self.members) {
+            if let Some((n, native)) = all
+                && let Ok(g) = self.group_mut(n)
+                && let Some(l) = &mut g.learned
+            {
+                l.spot = native.then(&l.spot);
+            }
+            // Also when nothing is learned yet: what is learned before the undo is learned at
+            // the moved spots, and the undo takes the move out of it.
+            step.moved_all = all;
+            self.push_undo(step);
+        }
         self.bump();
     }
 
@@ -834,6 +889,8 @@ impl Board {
         for s in &mut self.undo {
             s.photos.retain(|(i, _)| *i != id);
         }
+        // A step left with nothing to take back would make Undo do nothing once.
+        self.undo.retain(|s| !s.is_empty());
         self.bump();
     }
 
@@ -985,5 +1042,43 @@ mod tests {
             serde_json::from_str::<MoveTo>(r#""newGroup""#).unwrap(),
             MoveTo::NewGroup
         );
+    }
+
+    #[test]
+    fn undo_reopens_a_group_closed_to_finding() {
+        let mut b = Board {
+            finding: true,
+            ..Board::default()
+        };
+        b.groups.push(Group {
+            number: 1,
+            frame: Frame {
+                size: (40, 30),
+                photo: None,
+            },
+            shape: Arc::new(Area::empty(40, 30)),
+            saved: None,
+            edited: false,
+            learned: None,
+        });
+        let member = Member {
+            group: 1,
+            spot: Spot::IDENTITY,
+            start: Spot::IDENTITY,
+            unsure: false,
+            likely: false,
+            score: 1.0,
+        };
+        b.members.insert(7, member);
+        // The person drags the group's only photo out while finding runs (as move_photos does).
+        let step = b.step_for(&[7]);
+        let before = b.groups_of([7]);
+        b.members.remove(&7);
+        b.close_emptied(before);
+        b.push_undo(step);
+        assert!(!b.open_to_finding(1));
+        assert!(b.undo_move());
+        assert!(b.open_to_finding(1));
+        assert_eq!(b.members.get(&7).map(|m| m.group), Some(1));
     }
 }

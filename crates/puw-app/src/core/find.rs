@@ -42,6 +42,10 @@ use crate::{AppError, Result};
 /// of earlier rounds are free).
 pub const ROUND_CAP: u32 = 6;
 
+/// First guesses that failed, with none of the finding working, after which the finding fails:
+/// the models are broken, not one photo.
+const BROKEN_AFTER: u32 = 3;
+
 /// How a finding went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -220,6 +224,27 @@ enum JoinTo<'a> {
         made: &'a Mutex<Option<u32>>,
         new: &'a Mutex<Option<(Frame, Area, SavedFrom, Learned)>>,
     },
+}
+
+/// How the first guesses of a finding went: a failed guess skips its photo, unless no guess
+/// works at all.
+#[derive(Default)]
+struct Guesses {
+    done: HashSet<PhotoId>,
+    worked: u32,
+    failed: u32,
+    first_error: Option<AppError>,
+}
+
+impl Guesses {
+    /// The error to end the finding with once [`BROKEN_AFTER`] guesses failed and none worked.
+    fn broken(&mut self) -> Option<AppError> {
+        if self.worked == 0 && self.failed >= BROKEN_AFTER {
+            self.first_error.take()
+        } else {
+            None
+        }
+    }
 }
 
 /// What the progress events need between passes.
@@ -462,13 +487,15 @@ impl Run<'_> {
 
     /// The first guesses of a round on `sample`: the drawings of the photos whose guess found
     /// something, the best first. Each photo is read once; its prepared copy for matching is
-    /// made from the same pixels.
+    /// made from the same pixels. A guess that fails skips its photo (it stays new, so another
+    /// drawing may still find it), with the problem noted when the error says one about the
+    /// file; a stop ends the round.
     fn guess_round(
         &self,
         guesser: &dyn FirstGuess,
         sample: &[Unmatched],
         layers: &Arc<SetLayers>,
-        guessed: &mut HashSet<PhotoId>,
+        guessed: &mut Guesses,
     ) -> Result<Vec<Drawing>> {
         let mut drawings: Vec<Drawing> = Vec::new();
         let mut guesses: Vec<Guess> = Vec::new();
@@ -477,14 +504,28 @@ impl Run<'_> {
             let photo = match load(path) {
                 Ok(p) => p,
                 Err(e) => {
-                    guessed.insert(*id);
+                    guessed.done.insert(*id);
                     self.core.note_unreadable(*id, &e.into());
                     continue;
                 }
             };
-            let g = guesser.guess(*id, &photo, layers)?;
+            let g = match guesser.guess(*id, &photo, layers) {
+                Ok(g) => g,
+                Err(AppError::Core(Error::Cancelled)) => return Err(Error::Cancelled.into()),
+                Err(e) => {
+                    self.job.check()?;
+                    guessed.done.insert(*id);
+                    guessed.failed += 1;
+                    if let Some(problem) = Problem::of(&e) {
+                        self.core.held(|s| s.photos.set_problem(*id, problem));
+                    }
+                    guessed.first_error.get_or_insert(e);
+                    continue;
+                }
+            };
             self.job.check()?;
-            guessed.insert(*id);
+            guessed.done.insert(*id);
+            guessed.worked += 1;
             self.core.keep_prepared(*id, &photo);
             if mask::is_empty(&g.mask) {
                 continue;
@@ -560,7 +601,7 @@ impl Run<'_> {
 
     /// Step 4: rounds of first guesses over what is left.
     fn rounds(&self, guesser: &dyn FirstGuess, report: &mut FindReport) -> Result<()> {
-        let mut guessed: HashSet<PhotoId> = HashSet::new();
+        let mut guessed = Guesses::default();
         let mut queue: VecDeque<Drawing> = VecDeque::new();
         loop {
             let todo = self.remaining();
@@ -573,7 +614,7 @@ impl Run<'_> {
                 Some(d) => d,
                 None => {
                     // Every photo left was guessed already: no round can find more.
-                    if todo.iter().all(|t| guessed.contains(&t.0)) {
+                    if todo.iter().all(|t| guessed.done.contains(&t.0)) {
                         return Ok(());
                     }
                     if report.rounds == ROUND_CAP {
@@ -586,16 +627,24 @@ impl Run<'_> {
                     report.rounds += 1;
                     let sizes: Vec<(PhotoId, (u32, u32))> =
                         todo.iter().map(|t| (t.0, t.2)).collect();
-                    let picks = round_sample(&sizes, &guessed, profile.sample);
+                    let picks = round_sample(&sizes, &guessed.done, profile.sample);
                     let sample: Vec<Unmatched> = picks
                         .iter()
                         .filter_map(|id| todo.iter().find(|t| t.0 == *id).cloned())
                         .collect();
+                    let worked = guessed.worked;
                     let mut drawings = self
                         .guess_round(guesser, &sample, &layers, &mut guessed)?
                         .into_iter();
-                    // A round in which no guess found anything ends the search.
+                    if let Some(e) = guessed.broken() {
+                        return Err(e);
+                    }
+                    // A round in which no guess found anything ends the search; one whose
+                    // guesses all failed says nothing, and the next round samples other photos.
                     let Some(best) = drawings.next() else {
+                        if guessed.worked == worked {
+                            continue;
+                        }
                         return Ok(());
                     };
                     queue.extend(drawings);
@@ -789,7 +838,8 @@ impl AppCore {
     /// the layers of the group's photos and those, matches the group's drawing over them
     /// ([`ProgressEvent::Matching`]) and joins each photo it is found on, as matching joins,
     /// if the photo is still in Not grouped and the person did not place it meanwhile. One undo
-    /// step takes back every photo it joined. Returns how many joined; a stop keeps those.
+    /// step takes back every photo it joined that the person did not move or settle while it
+    /// ran. Returns how many joined; a stop keeps those.
     /// Fails with [`AppError::NothingToRemove`] when the group has no drawing.
     pub fn look_for_more(&self, group: u32, ev: Events) -> Result<u32> {
         let job = self.jobs.start()?;
@@ -874,8 +924,15 @@ impl AppCore {
         );
         let joined = joined.into_inner().unwrap_or_else(|e| e.into_inner());
         self.held(|s| {
+            // A photo the person moved or settled during the pass has its own undo step, made
+            // before this one: undoing this one leaves it where the person put it.
+            let untouched: Vec<PhotoId> = joined
+                .iter()
+                .copied()
+                .filter(|id| !s.board.owned.contains(id))
+                .collect();
             s.board.owned.extend(was_owned);
-            s.board.push_joined(&joined, current);
+            s.board.push_joined(&untouched, current);
         });
         stop_is_fine(r)?;
         Ok(joined.len() as u32)

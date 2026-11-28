@@ -108,6 +108,45 @@ fn moving_watermark_is_one_group() {
         assert_eq!(g.photos.len(), 1, "{:?}", group_sets(&b));
         assert!(g.photos[0].unsure, "{g:?}");
     }
+    // Each photo the group holds without a "?" has the drawing at its own watermark, wherever
+    // that is on the photo: the shape's box on the photo is the truth's box.
+    let truth_of = |id: u32| {
+        let k = ids.iter().position(|&i| i == id).unwrap();
+        if k < 8 {
+            synth_truth("fixed", refs[k])
+        } else {
+            synth_truth("random", refs[k - 8])
+        }
+    };
+    let mut checked = 0;
+    for p in first.photos.iter().filter(|p| !p.unsure) {
+        let t = truth_of(p.id);
+        let want = puw_core::mask::bbox(&t).unwrap();
+        let got = f
+            .core
+            .clean_bounds_for_tests(p.id)
+            .expect("an area on the photo");
+        let tol = (0.01 * t.width().max(t.height()) as f32).max(4.0) as i64;
+        let want = [
+            want.left() as i64,
+            want.top() as i64,
+            want.width() as i64,
+            want.height() as i64,
+        ];
+        let got = got.map(i64::from);
+        assert!(
+            got.iter().zip(want).all(|(g, w)| (g - w).abs() <= tol),
+            "photo {}: area {got:?}, watermark {want:?}",
+            p.id
+        );
+        checked += 1;
+    }
+    // 14 today: the other 4 of the 18 joined with a "?" and are looked at before cleaning.
+    assert!(
+        checked >= 14,
+        "{checked} photos checked: {:?}",
+        group_sets(&b)
+    );
 }
 
 /// Saves the template of `logos[0]` (built from its truth) in the library as "Studio logo".
@@ -655,6 +694,200 @@ fn look_for_more_never_moves_placed_photos() {
     assert_eq!(group_of(&b, out[0]), Some(gf));
     assert_eq!(group_of(&b, out[1]), Some(gl));
     assert_counts(core);
+}
+
+/// The person moves a photo "Look for this watermark" just joined while it still runs: Undo first
+/// takes back the other photos it joined, then the person's move.
+#[test]
+fn look_for_more_undo_leaves_a_photo_the_person_moved() {
+    let f = fixture(None);
+    let dir = tempfile::tempdir().unwrap();
+    let m = mixed_set(&f.core, dir.path());
+    let (_, calls) = find(&f.core);
+    let b = f.core.board();
+    let gf = group_with(&b, &m.fixed).unwrap();
+    let gl = group_with(&b, &m.logos).unwrap();
+    let out: Vec<u32> = m
+        .logos
+        .iter()
+        .copied()
+        .filter(|id| !calls.contains(id))
+        .take(2)
+        .collect();
+    f.core.move_photos(&out, MoveTo::NotGrouped).unwrap();
+    let core = &f.core;
+    let moved = AtomicBool::new(false);
+    let ev = |e: ProgressEvent| {
+        if let ProgressEvent::Matching { .. } = e
+            && group_of(&core.board(), out[0]) == Some(gl)
+            && !moved.swap(true, Ordering::Relaxed)
+        {
+            core.move_photos(&out[..1], MoveTo::Group(gf)).unwrap();
+        }
+    };
+    assert_eq!(core.look_for_more(gl, &ev).unwrap(), 2);
+    assert!(moved.load(Ordering::Relaxed));
+    let b = core.board();
+    assert_eq!(
+        (group_of(&b, out[0]), group_of(&b, out[1])),
+        (Some(gf), Some(gl))
+    );
+    assert!(core.undo_move().unwrap());
+    let b = core.board();
+    assert_eq!(group_of(&b, out[0]), Some(gf), "the person's move stays");
+    assert!(b.not_grouped.contains(&out[1]));
+    assert!(core.undo_move().unwrap());
+    assert_eq!(group_of(&core.board(), out[0]), Some(gl));
+    assert_counts(core);
+}
+
+/// "Move drawing on all photos" carries into the group's learned drawing: photos found later
+/// (by "Look for this watermark" or by a finding after Add more photos) get the moved spot.
+#[test]
+fn photos_found_later_land_at_the_moved_drawing() {
+    let f = fixture(None);
+    let names: Vec<String> = (0..5).map(|k| format!("{k:02}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let ids = add_synth(&f.core, "fixed", &refs[..2]);
+    let n = f
+        .core
+        .move_photos(&ids[..1], MoveTo::NewGroup)
+        .unwrap()
+        .unwrap();
+    let truth = synth_truth("fixed", "00");
+    f.core
+        .put_shape(n, truth.width(), truth.height(), truth.as_raw().clone())
+        .unwrap();
+    // Learned on the frame photo, with photo 01 found at the watermark (the identity).
+    assert_eq!(f.core.look_for_more(n, &noop).unwrap(), 1);
+    assert!(near(
+        &board_photo(&f.core.board(), ids[1]).unwrap().spot,
+        &Spot::IDENTITY,
+        1.5
+    ));
+    // The fixed photos are below the edit size: edit pixels are native pixels.
+    let moved = Spot::shift(30.0, -12.0);
+    f.core.move_all(n, moved).unwrap();
+    let later = add_synth(&f.core, "fixed", &refs[2..4]);
+    assert_eq!(f.core.look_for_more(n, &noop).unwrap(), 2);
+    let b = f.core.board();
+    for &id in &later {
+        let p = board_photo(&b, id).unwrap();
+        assert!(near(&p.spot, &moved, 1.5), "photo {id}: {:?}", p.spot);
+        assert!(!p.unsure, "{p:?}");
+    }
+    // Added later and sorted by a finding: the same.
+    f.core.move_photos(&later, MoveTo::NotGrouped).unwrap();
+    let more = add_synth(&f.core, "fixed", &refs[4..]);
+    let (_, guessed) = find(&f.core);
+    assert!(guessed.is_empty(), "{guessed:?}");
+    let p = board_photo(&f.core.board(), more[0]).unwrap();
+    assert_eq!(group_of(&f.core.board(), more[0]), Some(n));
+    assert!(near(&p.spot, &moved, 1.5), "{:?}", p.spot);
+    // Undo of the move takes it back for later photos too.
+    f.core.move_photos(&more, MoveTo::NotGrouped).unwrap();
+    for _ in 0..4 {
+        assert!(f.core.undo_move().unwrap());
+    }
+    assert!(near(
+        &board_photo(&f.core.board(), ids[0]).unwrap().spot,
+        &Spot::IDENTITY,
+        1e-3
+    ));
+    f.core.move_photos(&more, MoveTo::NotGrouped).unwrap();
+    assert!(f.core.look_for_more(n, &noop).unwrap() >= 1);
+    let p = board_photo(&f.core.board(), more[0]).unwrap();
+    assert!(near(&p.spot, &Spot::IDENTITY, 1.5), "{:?}", p.spot);
+    assert_counts(&f.core);
+}
+
+/// A frame photo settled by a finding keeps no "?" through a later finding, also when the
+/// photos that confirmed it were dragged out.
+#[test]
+fn a_later_finding_never_puts_a_frame_question_back() {
+    let f = fixture(None);
+    let dir = tempfile::tempdir().unwrap();
+    let names: Vec<String> = (0..4).map(|k| format!("{k:02}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    add_synth(&f.core, "fixed", &refs);
+    let (_, calls) = find(&f.core);
+    let frame = calls[0];
+    let b = f.core.board();
+    let g = group_of(&b, frame).unwrap();
+    assert!(!board_photo(&b, frame).unwrap().unsure);
+    let others: Vec<u32> = photos_of(&b, g)
+        .into_iter()
+        .filter(|&id| id != frame)
+        .collect();
+    assert_eq!(others.len(), 3);
+    f.core.move_photos(&others, MoveTo::NotGrouped).unwrap();
+    // Add more photos (another watermark), then Find.
+    let paths: Vec<PathBuf> = logo_photos(dir.path(), 2)
+        .into_iter()
+        .map(|l| l.0)
+        .collect();
+    f.core.add_paths(&paths).unwrap();
+    find(&f.core);
+    let b = f.core.board();
+    assert_eq!(group_of(&b, frame), Some(g));
+    let p = board_photo(&b, frame).unwrap();
+    assert!(!p.unsure, "{p:?}");
+    assert_counts(&f.core);
+}
+
+/// A first guess that fails on one photo skips that photo; the finding goes on and ends.
+#[test]
+fn a_failed_guess_skips_its_photo() {
+    let f = fixture(None);
+    let dir = tempfile::tempdir().unwrap();
+    let m = mixed_set(&f.core, dir.path());
+    let calls = Calls::default();
+    let truth = truth_guess(&calls);
+    let bad = std::sync::Mutex::new(None);
+    let guess = |id: u32, photo: &LoadedPhoto, layers: &SetLayers| {
+        let mut bad = bad.lock().unwrap();
+        if bad.is_none() || *bad == Some(id) {
+            *bad = Some(id);
+            return Err(puw_core::Error::Model("the segmenter failed".into()));
+        }
+        drop(bad);
+        truth(id, photo, layers)
+    };
+    let r = f.core.find_groups_with(&noop, &guess).unwrap();
+    assert!(!r.stopped, "{r:?}");
+    let bad = bad.into_inner().unwrap().unwrap();
+    let b = f.core.board();
+    assert!(group_with(&b, &m.logos).is_some(), "{:?}", group_sets(&b));
+    // The photo is not damaged: it was still matched (the fixed group takes it).
+    assert!(f.core.photos().iter().all(|p| p.problem.is_none()));
+    assert!(group_with(&b, &m.fixed).is_some(), "{:?}", group_sets(&b));
+    assert!(m.fixed.contains(&bad) || m.logos.contains(&bad) || m.plain.contains(&bad));
+    // It is not guessed again on the next Find.
+    let (_, again) = find(&f.core);
+    assert!(!again.contains(&bad), "{again:?}");
+    assert_counts(&f.core);
+}
+
+/// First guesses that all fail say the models are broken: the finding fails with their error.
+#[test]
+fn guesses_that_all_fail_end_the_finding() {
+    let f = fixture(None);
+    let dir = tempfile::tempdir().unwrap();
+    mixed_set(&f.core, dir.path());
+    let calls = Calls::default();
+    let broken = |id: u32, _: &LoadedPhoto, _: &SetLayers| -> puw_core::Result<Guess> {
+        calls.lock().unwrap().push(id);
+        Err(puw_core::Error::Model("the segmenter failed".into()))
+    };
+    let e = f.core.find_groups_with(&noop, &broken).unwrap_err();
+    assert!(
+        matches!(e, puw_app::AppError::Core(puw_core::Error::Model(_))),
+        "{e:?}"
+    );
+    assert_eq!(calls.lock().unwrap().len(), 3);
+    let b = f.core.board();
+    assert!(b.groups.is_empty() && !b.finding);
+    assert_counts(&f.core);
 }
 
 #[test]
