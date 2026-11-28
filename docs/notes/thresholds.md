@@ -1308,7 +1308,7 @@ photos over the rest.
 
 First group: light 24.8 s against the PC target of 120 s, full 33.5 s against 40 s: both meet.
 Total: 713.7 s (light) and 748.3 s (full) against 300 s: both miss, by 2.4x and 2.5x. Where it
-goes (Task 15 diagnosis, `task-15-diagnosis.md` in the plan's folder, probes per round and pass):
+goes (Task 15 diagnosis: temporary probes per round and matching pass, removed after):
 
 - The cost model's per-photo costs are those of a compact drawing (the truth mask in
   `synth_finding_costs`: miss 0.137 s). The app's drawing is a sampled photo's raw first guess,
@@ -1332,10 +1332,29 @@ goes (Task 15 diagnosis, `task-15-diagnosis.md` in the plan's folder, probes per
   one search share a size. `ncc::NccTemplate` keeps them (bit for bit the same scores): NCC time
   -28 to -31 % in a one-thread micro-profile; -14.5 % of the light total, -20 % of the full total
   (partly lower load), the same groups.
-- The rest needs a change outside this task's scope: a drawing cleaned with the set before its
-  pass (keep a piece only where it scores at its own place on other photos left), estimated at
-  about 90 s (light) and 110 s (full) on this set with the bars photos left not grouped; it adds
-  a threshold and needs the recall runs first.
+- Known budget miss. Scenario B takes 713.7 s (light) and 748.3 s (full) against 300 s (load
+  7-13). The cause is the first guess: on these backgrounds the segmenter marks 1-10 % of each
+  photo as scene beside the mark (the ring is about 0.2 %), in both profiles, and every drawing
+  made of those scattered pieces is expensive to search and finds few photos. Two attempts were
+  measured with temporary probes (full profile's first guesses, each piece scored alone) and
+  dropped before any code went in:
+  - Keep a piece only where it scores at its own place (scale 1, +-2 px) at least `UNSURE` on two
+    of up to 8 other photos left. It drops the real set's watermark: on real set-a the main piece
+    of every photo (17-34 % of the photo, the mark with the scene around it) scores 0.11-0.30 on
+    the other 7, never 0.35 on even one, and 0.11-0.25 in the triples. 5 of the 8 photos and all
+    12 triple photos would make no drawing.
+  - The same rule, with a piece that holds part of the round's batch layer also kept, a guess
+    with no supported piece cut to its largest piece, and the layer added to a first guess only
+    when the photo shows it. The real main pieces would stay (every real photo shows its layer at
+    0.40-0.58), but the prediction was only about 230 s (full) and 270 s (light) at load 8, too thin a
+    margin. It would also make Found groups out of static scene (a supported scene piece scored
+    0.87-0.95 on all 4 bars and plain photos checked; the synthetic backgrounds come from 8
+    shared scenes), and logo recall in the mixed set would depend on which logo photo is sampled
+    (2 of 4 logo guesses in full and all 4 in light would keep a scene piece).
+  What would be needed: a segmenter export that marks less scene beside the mark; or a longer
+  budget, or a lower round cap (more photos left for "Look for this watermark"), for sets with
+  several watermarks; or a test that tells a mark from static scene (the photos' luma under the
+  piece varies under a mark), designed and gated like any matching change.
 
 The Mac `F` of the real set stays about 1 s over 40 (41.0 s at load 8.65; the Task 2
 record was 41.6 s), while the app's first group on the real set (27.5 s) and on the synthetic
