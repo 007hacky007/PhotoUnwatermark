@@ -17,7 +17,7 @@
 
 use crate::batch::{luma_row, sobel_magnitude};
 use crate::mask::{self, Mask};
-use crate::ncc::masked_ncc;
+use crate::ncc::{NccTemplate, masked_ncc};
 use image::codecs::png::PngEncoder;
 use image::imageops::{self, FilterType};
 use image::{ExtendedColorType, GrayImage, ImageBuffer, ImageEncoder, ImageFormat, Luma, RgbImage};
@@ -919,8 +919,9 @@ struct Tmpl {
     y0: i32,
     w: usize,
     h: usize,
-    edges: Vec<f32>,
-    weights: Vec<f32>,
+    /// The edges weighted by the piece shapes, scored in the fine windows of a search (which
+    /// mostly share one size, so its spectra are made once per size).
+    fine: NccTemplate<'static>,
     cw: usize,
     ch: usize,
     c_edges: Vec<f32>,
@@ -964,8 +965,7 @@ impl Tmpl {
             h,
             c_edges: pool_rms(&edges, w, h, cw, ch),
             c_weights: resize_f(&boxes, w, h, cw, ch),
-            edges,
-            weights,
+            fine: NccTemplate::new(edges, weights, w, h),
             cw,
             ch,
         }
@@ -1126,7 +1126,7 @@ impl<'a> Target<'a> {
         }
         let (rw, rh) = ((x1 - x0) as usize, (y1 - y0) as usize);
         let reg = self.region_edges(k, x0, y0, rw, rh);
-        let map = masked_ncc(&reg, rw, rh, &tm.edges, &tm.weights, tm.w, tm.h);
+        let map = tm.fine.scores(&reg, rw, rh);
         let ow = rw - tm.w + 1;
         map.iter()
             .enumerate()

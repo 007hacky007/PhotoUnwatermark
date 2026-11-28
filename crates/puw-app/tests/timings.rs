@@ -1729,4 +1729,33 @@ fn synth_set_finding() {
         b.not_grouped.len(),
         b.unsure
     );
+    // Which watermark each group holds: the synthetic file names start with the watermark.
+    let class = |id: u32| -> &str {
+        let i = ids.iter().position(|&x| x == id).unwrap();
+        let name = photos[i].file_name().unwrap().to_str().unwrap();
+        name.split('-').next().unwrap()
+    };
+    let count = |list: &mut dyn Iterator<Item = u32>| -> String {
+        let mut by: std::collections::BTreeMap<&str, usize> = Default::default();
+        for id in list {
+            *by.entry(class(id)).or_default() += 1;
+        }
+        by.iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    for g in &b.groups {
+        let unsure = g.photos.iter().filter(|p| p.unsure).count();
+        eprintln!(
+            "  group {}: {} ({} \"?\")",
+            g.number,
+            count(&mut g.photos.iter().map(|p| p.id)),
+            unsure
+        );
+    }
+    eprintln!(
+        "  not grouped: {}",
+        count(&mut b.not_grouped.iter().copied())
+    );
 }

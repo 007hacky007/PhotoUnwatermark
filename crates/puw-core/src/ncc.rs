@@ -3,6 +3,7 @@
 
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Masked normalised cross-correlation of `tmpl` over `image`.
@@ -27,88 +28,151 @@ pub fn masked_ncc(
     tw: usize,
     th: usize,
 ) -> Vec<f32> {
-    assert_eq!(image.len(), iw * ih, "image size");
-    assert_eq!(tmpl.len(), tw * th, "template size");
-    assert_eq!(tmask.len(), tw * th, "template mask size");
-    if tw == 0 || th == 0 || tw > iw || th > ih {
-        return Vec::new();
-    }
-    let (ow, oh) = (iw - tw + 1, ih - th + 1);
-    let mut out = vec![0f32; ow * oh];
+    NccTemplate::new(tmpl, tmask, tw, th).scores(image, iw, ih)
+}
 
-    // Template statistics under the mask. Centring the template makes sum(m * t') zero, so the
-    // covariance is just the correlation of the image with m * t'.
-    let (mut n, mut st) = (0f64, 0f64);
-    for (&t, &m) in tmpl.iter().zip(tmask) {
-        let m = m.max(0.0) as f64;
-        n += m;
-        st += m * t as f64;
-    }
-    if n <= 0.0 {
-        return out;
-    }
-    let mean_t = st / n;
-    let (mut var_t, mut stt) = (0f64, 0f64);
-    for (&t, &m) in tmpl.iter().zip(tmask) {
-        let (m, t) = (m.max(0.0) as f64, t as f64);
-        var_t += m * (t - mean_t) * (t - mean_t);
-        stt += m * t * t;
-    }
-    if var_t <= 1e-12 * stt {
-        return out;
-    }
+/// A template for [`masked_ncc`] that is scored over many images: its statistics under the
+/// mask are worked out once, and its spectra are kept for the next image of the same FFT size
+/// (the windows of one search mostly share a size). The scores are the same as
+/// [`masked_ncc`]'s, bit for bit.
+pub struct NccTemplate<'a> {
+    tmpl: Cow<'a, [f32]>,
+    tmask: Cow<'a, [f32]>,
+    tw: usize,
+    th: usize,
+    /// Mean and variance of the template under the mask and the mask's weight; `None` when
+    /// every score is 0 (no weight, or no variance).
+    stats: Option<(f64, f64, f64)>,
+    /// The spectra of the last FFT size used.
+    last: std::sync::Mutex<Option<Arc<Spectra>>>,
+}
 
-    // Centring the image (any constant shift leaves the scores unchanged) keeps the f^2 sums
-    // small, which matters for the cancellation in sum(f^2) - sum(f)^2 / n.
-    let mean_f = image.iter().map(|&v| v as f64).sum::<f64>() / image.len() as f64;
-    let fft = Fft2::new(fft_len(iw), fft_len(ih));
-    let (fw, fh) = (fft.w, fft.h);
-    let mut f = vec![Complex::default(); fw * fh];
-    let mut f2 = vec![Complex::default(); fw * fh];
-    let mut energy = 0f64;
-    for y in 0..ih {
-        for x in 0..iw {
-            let v = image[y * iw + x] as f64 - mean_f;
-            f[y * fw + x].re = v;
-            f2[y * fw + x].re = v * v;
-            energy += v * v;
+/// The FFT plans of one size and the template's spectra at it.
+struct Spectra {
+    fft: Fft2,
+    a: Vec<Complex<f64>>,
+    b: Vec<Complex<f64>>,
+}
+
+impl<'a> NccTemplate<'a> {
+    /// Panics when a slice length does not match its dimensions.
+    pub fn new(
+        tmpl: impl Into<Cow<'a, [f32]>>,
+        tmask: impl Into<Cow<'a, [f32]>>,
+        tw: usize,
+        th: usize,
+    ) -> Self {
+        let (tmpl, tmask) = (tmpl.into(), tmask.into());
+        assert_eq!(tmpl.len(), tw * th, "template size");
+        assert_eq!(tmask.len(), tw * th, "template mask size");
+        // Template statistics under the mask. Centring the template makes sum(m * t') zero,
+        // so the covariance is just the correlation of the image with m * t'.
+        let (mut n, mut st) = (0f64, 0f64);
+        for (&t, &m) in tmpl.iter().zip(tmask.iter()) {
+            let m = m.max(0.0) as f64;
+            n += m;
+            st += m * t as f64;
+        }
+        let stats = (n > 0.0)
+            .then(|| {
+                let mean_t = st / n;
+                let (mut var_t, mut stt) = (0f64, 0f64);
+                for (&t, &m) in tmpl.iter().zip(tmask.iter()) {
+                    let (m, t) = (m.max(0.0) as f64, t as f64);
+                    var_t += m * (t - mean_t) * (t - mean_t);
+                    stt += m * t * t;
+                }
+                (var_t > 1e-12 * stt).then_some((n, mean_t, var_t))
+            })
+            .flatten();
+        NccTemplate {
+            tmpl,
+            tmask,
+            tw,
+            th,
+            stats,
+            last: std::sync::Mutex::new(None),
         }
     }
-    let mut a = vec![Complex::default(); fw * fh];
-    let mut b = vec![Complex::default(); fw * fh];
-    for y in 0..th {
-        for x in 0..tw {
-            let m = tmask[y * tw + x].max(0.0) as f64;
-            a[y * fw + x].re = m * (tmpl[y * tw + x] as f64 - mean_t);
-            b[y * fw + x].re = m;
+
+    /// The template's spectra at FFT size `fw` x `fh`, from the last call when it had this size.
+    fn spectra(&self, fw: usize, fh: usize, mean_t: f64) -> Arc<Spectra> {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = last.as_ref().filter(|s| (s.fft.w, s.fft.h) == (fw, fh)) {
+            return s.clone();
         }
-    }
-    let (f, f2, a, b) = (
-        fft.forward(f),
-        fft.forward(f2),
-        fft.forward(a),
-        fft.forward(b),
-    );
-    // Correlation: corr(u) = sum_x f(x + u) k(x) = IFFT(F * conj(K))(u). The FFT size is at
-    // least the image size, so valid placements never wrap around.
-    let corr = |s: &[Complex<f64>], k: &[Complex<f64>]| {
-        fft.inverse(s.iter().zip(k).map(|(s, k)| s * k.conj()).collect())
-    };
-    let (c_ft, c_f, c_ff) = (corr(&f, &a), corr(&f, &b), corr(&f2, &b));
-    let norm = 1.0 / (fw * fh) as f64;
-    // FFT round-off is relative to the whole image's energy; variances below this are noise.
-    let eps = 1e-10 * energy;
-    for y in 0..oh {
-        for x in 0..ow {
-            let i = y * fw + x;
-            let (sft, sf, sff) = (c_ft[i].re * norm, c_f[i].re * norm, c_ff[i].re * norm);
-            let var_f = sff - sf * sf / n;
-            if var_f > eps && var_f > 1e-9 * sff {
-                out[y * ow + x] = (sft / (var_f * var_t).sqrt()).clamp(-1.0, 1.0) as f32;
+        let fft = Fft2::new(fw, fh);
+        let (tw, th) = (self.tw, self.th);
+        let mut a = vec![Complex::default(); fw * fh];
+        let mut b = vec![Complex::default(); fw * fh];
+        for y in 0..th {
+            for x in 0..tw {
+                let m = self.tmask[y * tw + x].max(0.0) as f64;
+                a[y * fw + x].re = m * (self.tmpl[y * tw + x] as f64 - mean_t);
+                b[y * fw + x].re = m;
             }
         }
+        let (a, b) = (fft.forward(a), fft.forward(b));
+        let s = Arc::new(Spectra { fft, a, b });
+        *last = Some(s.clone());
+        s
     }
-    out
+
+    /// [`masked_ncc`] of this template over `image` (`iw` x `ih`, row-major).
+    ///
+    /// Panics when `image`'s length does not match its dimensions.
+    pub fn scores(&self, image: &[f32], iw: usize, ih: usize) -> Vec<f32> {
+        assert_eq!(image.len(), iw * ih, "image size");
+        let (tw, th) = (self.tw, self.th);
+        if tw == 0 || th == 0 || tw > iw || th > ih {
+            return Vec::new();
+        }
+        let (ow, oh) = (iw - tw + 1, ih - th + 1);
+        let mut out = vec![0f32; ow * oh];
+        let Some((n, mean_t, var_t)) = self.stats else {
+            return out;
+        };
+
+        // Centring the image (any constant shift leaves the scores unchanged) keeps the f^2
+        // sums small, which matters for the cancellation in sum(f^2) - sum(f)^2 / n.
+        let mean_f = image.iter().map(|&v| v as f64).sum::<f64>() / image.len() as f64;
+        let spectra = self.spectra(fft_len(iw), fft_len(ih), mean_t);
+        let fft = &spectra.fft;
+        let (fw, fh) = (fft.w, fft.h);
+        let mut f = vec![Complex::default(); fw * fh];
+        let mut f2 = vec![Complex::default(); fw * fh];
+        let mut energy = 0f64;
+        for y in 0..ih {
+            for x in 0..iw {
+                let v = image[y * iw + x] as f64 - mean_f;
+                f[y * fw + x].re = v;
+                f2[y * fw + x].re = v * v;
+                energy += v * v;
+            }
+        }
+        let (f, f2) = (fft.forward(f), fft.forward(f2));
+        let (a, b) = (&spectra.a, &spectra.b);
+        // Correlation: corr(u) = sum_x f(x + u) k(x) = IFFT(F * conj(K))(u). The FFT size is at
+        // least the image size, so valid placements never wrap around.
+        let corr = |s: &[Complex<f64>], k: &[Complex<f64>]| {
+            fft.inverse(s.iter().zip(k).map(|(s, k)| s * k.conj()).collect())
+        };
+        let (c_ft, c_f, c_ff) = (corr(&f, a), corr(&f, b), corr(&f2, b));
+        let norm = 1.0 / (fw * fh) as f64;
+        // FFT round-off is relative to the whole image's energy; variances below this are noise.
+        let eps = 1e-10 * energy;
+        for y in 0..oh {
+            for x in 0..ow {
+                let i = y * fw + x;
+                let (sft, sf, sff) = (c_ft[i].re * norm, c_f[i].re * norm, c_ff[i].re * norm);
+                let var_f = sff - sf * sf / n;
+                if var_f > eps && var_f > 1e-9 * sff {
+                    out[y * ow + x] = (sft / (var_f * var_t).sqrt()).clamp(-1.0, 1.0) as f32;
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Smallest n' >= n whose prime factors are all 2, 3 or 5 (fast FFT sizes).
@@ -278,6 +342,30 @@ mod tests {
                 .fold(0f32, f32::max);
             assert!(diff < 1e-3, "{iw}x{ih} / {tw}x{th}: max diff {diff}");
         }
+    }
+
+    #[test]
+    fn a_kept_template_scores_as_a_fresh_one() {
+        let mut rng = Lcg(11);
+        let (tw, th) = (7, 5);
+        let tmpl: Vec<f32> = (0..tw * th).map(|_| rng.next() * 255.0).collect();
+        let tmask: Vec<f32> = (0..tw * th)
+            .map(|_| (rng.next() > 0.3) as u8 as f32)
+            .collect();
+        let kept = NccTemplate::new(tmpl.clone(), tmask.clone(), tw, th);
+        // The sizes alternate, so the kept spectra are used again and made anew.
+        for (iw, ih) in [(23, 17), (23, 17), (11, 9), (23, 17), (30, 12), (30, 12)] {
+            let image: Vec<f32> = (0..iw * ih).map(|_| rng.next() * 255.0).collect();
+            let fresh = masked_ncc(&image, iw, ih, &tmpl, &tmask, tw, th);
+            let again = kept.scores(&image, iw, ih);
+            let bits = |v: &[f32]| v.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&fresh), bits(&again), "{iw}x{ih}");
+        }
+        // A template that scores nothing keeps scoring nothing.
+        let flat = NccTemplate::new(vec![5.0; tw * th], tmask.clone(), tw, th);
+        let image: Vec<f32> = (0..23 * 17).map(|_| rng.next() * 255.0).collect();
+        assert!(flat.scores(&image, 23, 17).iter().all(|&s| s == 0.0));
+        assert!(flat.scores(&image[..9], 3, 3).is_empty());
     }
 
     #[test]

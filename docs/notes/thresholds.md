@@ -1290,23 +1290,56 @@ of the watermarked photos in the right group, `light()` 0.67.
 100 photos of one text, 60 of a ring logo, 30 of bars, 10 without a watermark (24 MP JPEG; written
 by `synth_finding_costs` with `PUW_SYNTH_SET`). The whole app-level finding, models warm:
 
-| Run | First group | Total | Rounds | Groups (sizes) | Not grouped | "?" | Load average |
+| Run | First group | Total | Rounds | Groups (sizes) | Not grouped | "?" | Load average (1 min) |
 |---|---|---|---|---|---|---|---|
-| Mac processor-only proxy, light (prefer_gpu false, `light()`) | 28.0 s | 899.3 s | 6 (capped) | 6 [100, 10, 3, 3, 2, 2] | 80 | 7 | 10.4 |
-| Mac as shipped (Core ML, `full()`) | 33.6 s | 911.0 s | 6 (capped) | 15 [100, 34, 18, 10, 5, 5, 5, 5, 4, 2, 2, 2, 2, 1, 1] | 4 | 61 | 7.7 (spike to 38 in the run) |
+| Mac processor-only proxy, light (prefer_gpu false, `light()`), Task 15 | 28.0 s | 899.3 s | 6 (capped) | 6 [100, 10, 3, 3, 2, 2] | 80 | 7 | 10.4 |
+| Mac as shipped (Core ML, `full()`), Task 15 | 33.6 s | 911.0 s | 6 (capped) | 15 [100, 34, 18, 10, 5, 5, 5, 5, 4, 2, 2, 2, 2, 1, 1] | 4 | 61 | 7.7 (spike to 38) |
+| Light, processor only, 1fa9db8 with probes (diagnosis) | 22.4 s | 834.7 s | 6 (capped) | 6 [100, 10, 3, 3, 2, 2] | 80 | 7 | 6.9-12.7, mean 8.3 |
+| Full, Core ML, 1fa9db8 with probes (diagnosis) | 33.4 s | 938.7 s | 6 (capped) | 15 [100, 34, 18, 10, 5, 5, 5, 5, 4, 2, 2, 2, 2, 1, 1] | 4 | 61 | 6.4-30.7, mean 13.3 |
+| Light, processor only, fine windows keep the template's spectra | 24.8 s | 713.7 s | 6 (capped) | 6 [100, 10, 3, 3, 2, 2] | 80 | 7 | 7.0-13.4, mean 9.4 |
+| Full, Core ML, fine windows keep the template's spectra | 33.5 s | 748.3 s | 6 (capped) | 15 [100, 34, 18, 10, 5, 5, 5, 5, 4, 2, 2, 2, 2, 1, 1] | 4 | 61 | 5.8-10.4, mean 8.4 |
 | Windows test VM, light | ____ (pending: VM) | ____ | | | | | |
 
-Mac processor-only proxy, light: first group 28.0 s against the PC target of 120 s (meets); total
-899.3 s against 300 s (misses by 3x). Mac as shipped: first group 33.6 s against 40 s (meets);
-total 911.0 s against 300 s (misses by 3x). Both runs end at the round cap of 6, so the totals are
-a cap-bound worst case with a non-trivial rest (the ring and bars photos split into many small
-groups or stay not grouped). The two totals are alike at different loads, so the miss is not the
-load. The modelled `T_B` (146.6 s light, 161.0 s full) is far under what the app does: the model
-counts one sample per round and a cheap search per photo; where the rest goes (more rounds of
-first guesses, searches against every group's drawing) was not looked into. This was not profiled or tuned in this task; it is reported to the
-controller. The Mac `F` of the real set stays about 1 s over 40 (41.0 s at load 8.65; the Task 2
+By watermark (both profiles, before and after alike): light: w1 100 in one group; the other five
+groups hold 6, 2, 2, 2 and 2 ring photos (plus 3 bars and 1 plain in the first, 1 bars in two
+others); not grouped: 46 ring, 25 bars, 9 plain. Full: w1 100 in one group; the ring photos are
+spread over 7 groups (29, in a group with 32 "?"; 16, 4, 4, 2, 2, 2) and 1 is not grouped, the bars and plain
+photos over the rest.
+
+First group: light 24.8 s against the PC target of 120 s, full 33.5 s against 40 s: both meet.
+Total: 713.7 s (light) and 748.3 s (full) against 300 s: both miss, by 2.4x and 2.5x. Where it
+goes (Task 15 diagnosis, `task-15-diagnosis.md` in the plan's folder, probes per round and pass):
+
+- The cost model's per-photo costs are those of a compact drawing (the truth mask in
+  `synth_finding_costs`: miss 0.137 s). The app's drawing is a sampled photo's raw first guess,
+  and on this set the first guess of every ring, bars and plain photo holds pieces of scene beside
+  the mark (light: 5-10 % of the photo, up to 13 pieces; full: 1-3 %, 4-17 pieces). Searching such
+  a drawing costs 5-9 s of thread time per photo: the group template spans the pieces' union box
+  (fine windows of about 0.8 Mpx), `search_each` then searches every piece, and `COARSE_REJECT`
+  cuts 109 of 548 group searches (full). These passes take 673 s of the light total (5 passes)
+  and 723 s of the full one (12 passes), before the fix; they find 0-33 photos each, so the
+  rounds run to the cap.
+- The ring set splits for the same reason: in light the scene piece is the largest, the ring
+  holds under `CARRY_FRAC` of it and is only carried, so the drawing is scene; in full the ring is
+  found per piece with the scene pieces placed anywhere, so ring photos join pieces apart ("?")
+  or not at all. A round with a batch layer also adds that layer (the majority's mark) to the
+  first guess of a photo that does not show it (one extra piece at the text on the ring and bars
+  photos of round 1).
+- Not causes: every photo is prepared once (199 cache misses, all later lookups hits, no
+  eviction: 200 prepared photos take 629 MB of the 800 MB); lock waits 0 ms; the pool runs at
+  4.9 of 5 threads.
+- Fixed: each fine window of a search recomputed the template's spectra, although the windows of
+  one search share a size. `ncc::NccTemplate` keeps them (bit for bit the same scores): NCC time
+  -28 to -31 % in a one-thread micro-profile; -14.5 % of the light total, -20 % of the full total
+  (partly lower load), the same groups.
+- The rest needs a change outside this task's scope: a drawing cleaned with the set before its
+  pass (keep a piece only where it scores at its own place on other photos left), estimated at
+  about 90 s (light) and 110 s (full) on this set with the bars photos left not grouped; it adds
+  a threshold and needs the recall runs first.
+
+The Mac `F` of the real set stays about 1 s over 40 (41.0 s at load 8.65; the Task 2
 record was 41.6 s), while the app's first group on the real set (27.5 s) and on the synthetic
-200-photo set (33.6 s) meet 40 s.
+200-photo set (33.5 s) meet 40 s.
 
 ### Cleaning one 24 MP photo (`app_timings`, remover loaded; load average 5.2-5.4 at the 1-minute mark)
 
