@@ -105,6 +105,15 @@ describe('Choose', () => {
   it('noNotGroupedLineWithoutThem', async () => {
     await show(state({ groups: [group(1, [bp(1)])] }));
     expect(screen.queryByText(/Not grouped/)).toBeNull();
+    expect(screen.queryByText(/Could not be read/)).toBeNull();
+  });
+
+  it('unreadablePhotosAreCountedToo', async () => {
+    // The board lists them at the end of Not grouped: every photo of the set is counted here.
+    await show(state({ ...basic(), unreadable: [7, 8, 9] }));
+    expect(screen.getByText(copy.choose.notGrouped(2))).toBeTruthy();
+    expect(screen.getByText(copy.choose.unreadable(3))).toBeTruthy();
+    expect(copy.choose.unreadable(1)).toBe('Could not be read: 1 photo, not cleaned.');
   });
 
   it('cleanButtonCountsAndDisablesAtZero', async () => {

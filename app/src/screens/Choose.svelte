@@ -33,6 +33,8 @@
   const groups = $derived((board?.groups ?? []).filter((g) => g.photos.length > 0));
   const total = $derived(groups.reduce((n, g) => n + g.photos.filter((p) => p.picked).length, 0));
   const notGrouped = $derived(board?.notGrouped.length ?? 0);
+  /** Listed on the board at the end of Not grouped; here on a line of their own. */
+  const unreadable = $derived(board?.unreadable.length ?? 0);
 
   /** Sets the pick of `ids` in the app and on the screen; the screen goes back to the app's state on a failure. */
   async function pick(ids: PhotoId[], picked: boolean) {
@@ -93,6 +95,9 @@
 
   {#if notGrouped > 0}
     <p class="note">{c.notGrouped(notGrouped)}</p>
+  {/if}
+  {#if unreadable > 0}
+    <p class="note">{c.unreadable(unreadable)}</p>
   {/if}
 
   <footer>

@@ -388,6 +388,29 @@ describe('Board move tools and copy', () => {
     await waitFor(() => expect(src()).not.toBe(afterMove));
   });
 
+  it('undoOfAMoveRefreshesTheThumbnails', async () => {
+    const still = { a: 1, b: 0, c: 0, d: 0, e: 1, f: 0 };
+    const moved = { ...still, c: 10 };
+    await open();
+    const src = (n: number) => thumb(n).querySelector('img')!.getAttribute('src');
+    await fireEvent.click(button(copy.board.moveAll));
+    // The app has both photos moved by 10 px.
+    boardState.mockResolvedValue(
+      state({ ...boardOf(moved, { canUndo: true }), groups: [group(1, [bp(1, { spot: moved }), bp(2, { spot: moved })], { frame }), ...boardOf(still).groups.slice(1)] }),
+    );
+    await dragBox(await box(), middle, 10, 0);
+    await waitFor(() => expect(moveAll).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(button(copy.board.undo).disabled).toBe(false));
+    const afterMove = [src(1), src(2)];
+    // Undo puts both spots back; nothing touched the group's drawing.
+    vi.mocked(api.undoMove).mockResolvedValue(true);
+    boardState.mockResolvedValue(boardOf(still));
+    await fireEvent.click(button(copy.board.undo));
+    await waitFor(() => expect(src(1)).not.toBe(afterMove[0]));
+    await waitFor(() => expect(src(2)).not.toBe(afterMove[1]));
+    expect(src(2)).toMatch(/^puw:\/\/board\/2\?v=\d+$/);
+  });
+
   it('aFailedPutShapeTakesTheStepBack', async () => {
     await open({ drawing: new Uint8Array(W * H) });
     const empty = redPixels();

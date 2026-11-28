@@ -144,8 +144,6 @@ export const copy = {
     skippedItem: (name: string, reason: string) => `${name} - ${reason}`,
     removeFailed: 'The photo could not be removed from the list.',
     addFailed: 'The photos could not be added.',
-    /** While the app finishes the work that was stopped before it can go on. */
-    waitingForStop: 'Finishing what was stopped first...',
   },
   /** A photo that turned out to be unreadable after it was added. */
   photoProblem: {
@@ -244,6 +242,7 @@ export const copy = {
     pickNone: 'Pick none',
     pickOne: (name: string) => `Pick ${name}`,
     notGrouped: (n: number) => `Not grouped: ${photos(n)}, not cleaned. Back to put them in a group.`,
+    unreadable: (n: number) => `Could not be read: ${photos(n)}, not cleaned.`,
     clean: (n: number) => `Clean ${photos(n)}`,
     loadFailed: 'The groups could not be shown.',
     pickFailed: 'The choice could not be saved.',

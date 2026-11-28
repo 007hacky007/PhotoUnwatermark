@@ -123,9 +123,11 @@ describe('Board rows', () => {
 
   it('clickSelectsAndShows', async () => {
     const { wizard } = await show();
-    // The editor already shows the first photo of the current group.
-    await waitFor(() => expect(showPhoto).toHaveBeenCalledWith(1));
-    await waitFor(() => expect(boardState).toHaveBeenCalledTimes(2));
+    // The editor already shows the first photo of the current group, which does not settle it.
+    await waitFor(() => expect(wizard.shown).toEqual({ group: 1, photo: 1 }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(showPhoto).not.toHaveBeenCalled();
+    expect(boardState).toHaveBeenCalledTimes(1);
     await fireEvent.click(thumb(2));
     expect(thumb(2).getAttribute('aria-pressed')).toBe('true');
     expect(thumb(1).getAttribute('aria-pressed')).toBe('false');
@@ -133,7 +135,7 @@ describe('Board rows', () => {
     expect(setCurrent).toHaveBeenCalledWith(1);
     expect(wizard.shown).toEqual({ group: 1, photo: 2 });
     // The board is loaded again after showing.
-    await waitFor(() => expect(boardState).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(boardState).toHaveBeenCalledTimes(2));
     // A photo in no group makes Not grouped current.
     await fireEvent.click(thumb(5));
     await waitFor(() => expect(wizard.shown).toEqual({ group: null, photo: 5 }));
@@ -141,11 +143,12 @@ describe('Board rows', () => {
   });
 
   it('rowClickMakesItsGroupCurrent', async () => {
-    const { container } = await show();
+    const { container, wizard } = await show();
     await fireEvent.click(within(container.querySelector<HTMLElement>('[data-row="g:2"]')!).getByText(copy.board.groupLabel(2)));
     await waitFor(() => expect(setCurrent).toHaveBeenCalledWith(2));
-    // The editor then shows that group's first photo.
-    await waitFor(() => expect(showPhoto).toHaveBeenLastCalledWith(4));
+    // The editor then shows that group's first photo; the person did not open it, so it is not settled.
+    await waitFor(() => expect(wizard.shown).toEqual({ group: 2, photo: 4 }));
+    expect(showPhoto).not.toHaveBeenCalled();
   });
 
   it('modifierClicksSelect', async () => {
@@ -170,6 +173,20 @@ describe('Board rows', () => {
     await dragTo(thumb(2), 1);
     await waitFor(() => expect(movePhotos).toHaveBeenCalledWith([2, 3], { group: 2 }));
     expect(movePhotos).toHaveBeenCalledTimes(1);
+  });
+
+  it('aReleaseOutsideTheWindowEndsTheDrag', async () => {
+    const { container } = await show();
+    await dragTo(thumb(1), 1, false);
+    await waitFor(() => expect(container.querySelector('[data-drop-target]')).toBeTruthy());
+    // The button was let go outside the window: the next move comes with no button pressed.
+    await fireEvent(window, new MouseEvent('pointermove', { bubbles: true, clientX: 100, clientY: rowY(1), buttons: 0 }));
+    await waitFor(() => expect(container.querySelector('[data-drop-target]')).toBeNull());
+    // A later click lands as a click, not as a drop.
+    await pointer(window, 'pointerup', 100, rowY(1));
+    await fireEvent.click(thumb(4));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(movePhotos).not.toHaveBeenCalled();
   });
 
   it('aPressWithoutMovingIsAClickNotADrag', async () => {

@@ -111,7 +111,14 @@ async function paint() {
 }
 
 async function open(
-  opts: { shape?: Uint8Array; board?: BoardState; shown?: { group: number | null; photo: number }; sizes?: Record<number, [number, number]> } = {},
+  opts: {
+    shape?: Uint8Array;
+    board?: BoardState;
+    shown?: { group: number | null; photo: number };
+    sizes?: Record<number, [number, number]>;
+    /** The thumbnail to wait for (p1.jpg). */
+    wait?: string;
+  } = {},
 ) {
   getShape.mockImplementation(async () => (opts.shape ?? someArea()).slice());
   editSize.mockImplementation(async (id) => {
@@ -124,7 +131,7 @@ async function open(
   wizard.go('board');
   if (opts.shown) wizard.shown = opts.shown;
   const view = render(Board, { wizard });
-  await screen.findByRole('button', { name: 'p1.jpg' });
+  await screen.findByRole('button', { name: opts.wait ?? 'p1.jpg' });
   await ready();
   return { wizard, ...view };
 }
@@ -288,11 +295,11 @@ describe('Board editor', () => {
     expect(screen.queryByRole('application')).toBeNull();
   });
 
-  it('showingAPhotoSettlesIt', async () => {
+  it('openingAPhotoSettlesIt', async () => {
     await open();
-    // The photo the editor opens on counts as shown.
-    await waitFor(() => expect(showPhoto).toHaveBeenCalledWith(1));
-    showPhoto.mockClear();
+    // The photo the editor shows by itself (the row's first) is not settled: nobody opened it.
+    await settle();
+    expect(showPhoto).not.toHaveBeenCalled();
     await fireEvent.click(thumb(2));
     await waitFor(() => expect(showPhoto).toHaveBeenCalledWith(2));
     expect(showPhoto).toHaveBeenCalledTimes(1);
@@ -300,6 +307,51 @@ describe('Board editor', () => {
     await fireEvent.click(thumb(1), { ctrlKey: true });
     await settle();
     expect(showPhoto).toHaveBeenCalledTimes(1);
+    // A click on the photo already shown opens it too.
+    showPhoto.mockClear();
+    await fireEvent.click(thumb(1));
+    await waitFor(() => expect(showPhoto).toHaveBeenCalledWith(1));
+    await fireEvent.click(thumb(1));
+    await waitFor(() => expect(showPhoto).toHaveBeenCalledTimes(2));
+  });
+
+  it('photosJoiningBeforeTheShownOneKeepTheEditorOnIt', async () => {
+    // The board opens on group 1 while it holds only its frame photo 2, a "?".
+    const first = basic({ groups: [group(1, [bp(2, { unsure: true })], { frame })], unsure: 1 });
+    const { wizard } = await open({ board: first, wait: 'p2.jpg' });
+    await waitFor(() => expect(wizard.shown).toEqual({ group: 1, photo: 2 }));
+    await fireEvent.keyDown(window, { key: '+' });
+    await fireEvent.wheel(screen.getByRole('application'), { deltaX: 10, deltaY: 30 });
+    const view = sheet().style.transform;
+    const edits = () => vi.mocked(api.imageUrl).mock.calls.filter((c) => c[0] === 'edit').map((c) => c[1]);
+    expect(edits()).toEqual([2]);
+    // Finding joins photo 1, which comes first in the list, and then photo 6 after it.
+    boardState.mockResolvedValue(
+      basic({ groups: [group(1, [bp(1), bp(2, { unsure: true })], { frame })], notGrouped: [5, 6], unsure: 1, revision: 2 }),
+    );
+    finding.revision = 2;
+    await waitFor(() => expect(screen.getByText(copy.board.banner(1, 2))).toBeTruthy());
+    boardState.mockResolvedValue(
+      basic({ groups: [group(1, [bp(1), bp(2, { unsure: true }), bp(6)], { frame })], notGrouped: [5], unsure: 1, revision: 3 }),
+    );
+    finding.revision = 3;
+    await waitFor(() => expect(screen.getByText(copy.board.banner(1, 3))).toBeTruthy());
+    await settle();
+    // Still photo 2, at the same zoom and pan, and its "?" is still there.
+    expect(wizard.shown).toEqual({ group: 1, photo: 2 });
+    expect(edits()).toEqual([2]);
+    expect(sheet().style.transform).toBe(view);
+    expect(showPhoto).not.toHaveBeenCalled();
+    expect(thumb(2).querySelector('[data-badge]')!.getAttribute('data-badge')).toBe('unsure');
+    // Dragged out of the row, the shown photo stays shown where it went; the next photo is not shown.
+    boardState.mockResolvedValue(
+      basic({ groups: [group(1, [bp(1), bp(6)], { frame })], notGrouped: [2, 5], revision: 4 }),
+    );
+    finding.revision = 4;
+    expect(await screen.findByText(copy.board.notGroupedPhoto)).toBeTruthy();
+    expect(wizard.shown.photo).toBe(2);
+    expect(edits()).toEqual([2]);
+    expect(showPhoto).not.toHaveBeenCalled();
   });
 
   it('paintingNeverMovesPhotos', async () => {

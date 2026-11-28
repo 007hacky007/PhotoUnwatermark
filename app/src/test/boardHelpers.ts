@@ -61,8 +61,10 @@ export function layOut(container: HTMLElement): void {
 /** The vertical middle of row number `i` (counting from 0). */
 export const rowY = (i: number) => i * 100 + 45;
 
+/** A pointer event with the main button held (down and move) or let go (up). */
 export function pointer(target: Element | Window, type: 'pointerdown' | 'pointermove' | 'pointerup', x: number, y: number) {
-  return fireEvent(target, new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 }));
+  const buttons = type === 'pointerup' ? 0 : 1;
+  return fireEvent(target, new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0, buttons }));
 }
 
 /** Presses on `thumb`, moves to row `row` (past the start distance) and, with `release`, lets go. */

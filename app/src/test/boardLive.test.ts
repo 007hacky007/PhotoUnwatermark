@@ -234,6 +234,15 @@ describe('Board while finding runs', () => {
     expect(finding.note).toBeNull();
   });
 
+  it('doneMessageCountsOnlyGroupsWithPhotos', async () => {
+    const call = runFinding();
+    // Group 3 is current and empty: it stays listed, but it is no group finding made.
+    const empty = group(3, []);
+    await showBoard(second({ groups: [...second().groups, empty], current: 3, notGrouped: [6], stillLooking: [], finding: false }));
+    await call.finish();
+    expect(screen.getByText(copy.finding.done(2, 1))).toBeTruthy();
+  });
+
   it('cappedMessageStaysUntilClosed', async () => {
     const call = runFinding();
     await showBoard();

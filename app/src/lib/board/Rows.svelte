@@ -2,7 +2,7 @@
   // One row per watermark group, then Not grouped, then the dashed row that starts a new group.
   import { imageUrl } from '../api';
   import { copy } from '../copy';
-  import { versionOf } from './drawings.svelte';
+  import { pictureVersion, versionOf } from './drawings.svelte';
   import type { BoardPhoto, BoardState, PhotoId, PhotoInfo } from '../types';
 
   type Props = {
@@ -40,7 +40,7 @@
       onclick={(e) => onThumb(id, group, e)}
       onpointerdown={(e) => onPress(id, e)}
     >
-      <img src={imageUrl('board', id, versionOf(group))} alt="" draggable="false" loading="lazy" />
+      <img src={imageUrl('board', id, pictureVersion(id, group, p?.spot ?? null))} alt="" draggable="false" loading="lazy" />
       {#if p}
         {#if p.unsure}
           <span class="badge" data-badge="unsure" title={copy.board.unsureLabel}>{copy.board.unsure}</span>

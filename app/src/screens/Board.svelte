@@ -192,9 +192,16 @@
     show(id, group);
   }
 
-  /** The editor shows photo `id`; the effect below tells the app the person looked at it. */
+  /**
+   * The person opens photo `id` in the editor: it shows, and the app hears that the person looked
+   * at it (its "?" is settled). Only this settles a "?"; a photo the editor shows by itself does not.
+   */
   function show(id: PhotoId, group: number | null) {
     wizard.shown = { group, photo: id };
+    showPhoto(id).then(
+      () => refresher.now(),
+      () => (error = copy.board.loadFailed),
+    );
   }
 
   /** A click on a row (not on a photo): the editor shows that row's first photo, unless it already shows one of its photos. */
@@ -265,6 +272,8 @@
 
   function pointerMove(e: PointerEvent) {
     if (!tracker.pressed) return;
+    // Released where the window did not see it (outside the window): the drag ends there.
+    if (e.buttons === 0) return pointerCancel();
     const at = pointOf(e);
     dragging = tracker.move(at);
     const to = dragging ? targetAt(dropRows(), at) : null;
@@ -363,7 +372,6 @@
   /** What was last sent to the editor, so a live update that changes nothing about the shown photo does nothing. */
   let lastPhoto: PhotoId | null = null;
   let lastEntry = '';
-  let lastLooked: PhotoId | null = null;
 
   const blank = (w: number, h: number): Area => ({ w, h, data: new Uint8Array(w * h) });
 
@@ -430,17 +438,14 @@
     });
   });
 
-  // Showing a photo in the editor is looking at it: the app settles its "?".
+  // A photo the editor shows because none was shown (the current row's first) becomes the shown
+  // one, so a live update that puts another photo first in the row never switches the editor.
   $effect(() => {
     const id = photoKey;
+    const t = target;
     untrack(() => {
-      if (id === lastLooked) return;
-      lastLooked = id;
-      if (id === null) return;
-      showPhoto(id).then(
-        () => refresher.now(),
-        () => (error = copy.board.loadFailed),
-      );
+      if (id === null || wizard.shown.photo === id) return;
+      wizard.shown = { group: t?.kind === 'photo' ? t.group.number : null, photo: id };
     });
   });
 
@@ -929,7 +934,10 @@
     {/if}
   </div>
 
-  <FindingStrip groups={board?.groups.length ?? 0} notGrouped={board?.notGrouped.length ?? 0} />
+  <FindingStrip
+    groups={board?.groups.filter((g) => g.photos.length > 0).length ?? 0}
+    notGrouped={board?.notGrouped.length ?? 0}
+  />
 
   {#if loadError !== null}
     <p class="error" role="alert">{loadError}</p>

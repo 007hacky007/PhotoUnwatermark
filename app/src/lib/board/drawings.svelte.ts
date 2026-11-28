@@ -5,6 +5,7 @@
 
 import { getShape } from '../api';
 import { SharedDrawing } from '../editor/shared';
+import type { PhotoId, Spot } from '../types';
 
 const drawings = new Map<number, SharedDrawing>();
 const reading = new Map<number, Promise<SharedDrawing>>();
@@ -18,6 +19,22 @@ const versions = $state({ base: 0, of: {} as Record<number, number> });
 /** The number to put in the URL of a picture of group `group` (null: a photo in no group). */
 export function versionOf(group: number | null): number {
   return group === null ? versions.base : (versions.of[group] ?? versions.base);
+}
+
+/** The last version of each photo's board picture, with what it was made for. */
+const pictures = new Map<PhotoId, { key: string; v: number }>();
+
+/**
+ * The `?v=` number of photo `id`'s board picture: it changes with its group's pictures and with the
+ * photo's spot (`null` for a photo in no group), so an Undo that puts a spot back loads it again.
+ */
+export function pictureVersion(id: PhotoId, group: number | null, spot: Spot | null): number {
+  const key = `${group}:${versionOf(group)}:${spot === null ? '' : JSON.stringify(spot)}`;
+  const known = pictures.get(id);
+  if (known?.key === key) return known.v;
+  const v = ++ticks;
+  pictures.set(id, { key, v });
+  return v;
 }
 
 /** Group `group`'s drawing changed: its pictures load again. */
@@ -57,6 +74,7 @@ export function drawingOf(group: number, width: number, height: number): Promise
 export function forgetDrawings(): void {
   drawings.clear();
   reading.clear();
+  pictures.clear();
   epoch++;
   versions.base = ++ticks;
   versions.of = {};
