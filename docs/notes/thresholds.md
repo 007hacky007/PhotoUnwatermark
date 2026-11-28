@@ -1150,7 +1150,8 @@ the same photos as full; what it loses is the tightness of the first guess (IoU 
 the brief's gate (no false `Found`, recall at the true place) light passes; if that looseness is
 not acceptable for the processor-only machines, the setting to try is a second scale, e.g.
 `long_sides: [768, 1280]` with one vote (double the segmenter runs of light, still a third fewer
-than full), measured with this test before it is adopted. The light first guess still finds the
+than full), measured with this test before it is adopted. It was tried in Task 5 and not adopted
+(see "The finding in the app" below). The light first guess still finds the
 mark of `fixed/00` with IoU 0.41 (`light_guess_runs_one_scale`).
 `default_guess_is_unchanged` holds the default guess of `fixed/00` (coverage 0.01593,
 confidence 0.958).
@@ -1175,7 +1176,9 @@ Windows (light profile): F <= 120, T_A <= 300, T_B <= 300
 ```
 
 The models below use the backed `hit`; the second line of each cell uses `hit_nb` (every photo a
-search) as the worst case.
+search) as the worst case. They are models with a compact drawing (the truth mask, or the real
+set's drawing): the measured scenario B in the app misses 300 s, see "Known budget miss" under
+"The 200-photo synthetic set in the app" below.
 
 Real set-a (8 photos of 24 MP) and set-b (1 photo), `real_finding_costs`:
 
@@ -1198,7 +1201,8 @@ Synthetic 24 MP photos (8 fixed, 4 logo, 6 without; JPEG 92), `synth_finding_cos
 | `full()` (3), Core ML (`PUW_BUDGET=mac`) | 0.93 s | 0.041 | 0.005 | 0.354 | 0.094 | 0.137 | 4.69 s | 6.62 s | 37.1 | 90.9 | 162.7 | 16 |
 | `light()` (1), processor only (`PUW_BUDGET=windows`) | 0.33 s | 0.040 | 0.005 | 0.349 | 0.091 | 0.136 | 4.72 s | 10.36 s | 27.1 | 71.1 | 123.9 | 23 |
 
-Against the targets: the synthetic rows pass both (Mac and the Windows proxy). The real Mac row
+Against the targets: the synthetic rows pass both (Mac and the Windows proxy), as models with a
+compact drawing; the measured scenario B misses (see "Known budget miss" below). The real Mac row
 meets `T_A` and `T_B` and misses `F` by 1.6 s at load average 21 (41.6 against 40): of its 41.6 s,
 `layers24` is 16.9, the three first guesses 19.4, the 15 misses 4.0, the load 0.9, the 5
 preparations 0.3. The levers of the brief: the cheaper set check is already in (Task 1 shares one
@@ -1240,9 +1244,32 @@ photos: 20 with the text, 4 with the logo, 2 without; load average 6-14):
 | `light()` | 86.2 s | 6 (capped) | 15 of 20 | 1 of 4 | 0.67 | 0 of 2 | 16, 1, 1, 1, 1, 4 |
 
 At the app level `light()` is clearly worse than `full()`: no group holds more than one of the
-logo photos, and the search runs into the round cap. This was not tuned (the closing setting named above, `long_sides: [768,
-1280]` with one vote, is still the one to try). With both profiles both plain photos end in a group (the
-causes were not looked into here).
+logo photos, and the search runs into the round cap. Two ways out were measured, and neither was
+adopted:
+
+- The closing setting named above (`light()` with `long_sides: [768, 1280]`, one vote), same test,
+  load average 7-13: 73.6 s, 6 rounds (capped), text 14 of 20, logo 1 of 4, right group 0.62
+  (full in the same run: 30.0 s, 2 rounds, 16 of 20, 4 of 4, 0.83). It does not match full, so
+  it was reverted.
+- `full()` with the segmenter on the processor (`real_finding_rounds` with `PUW_PROCESSOR=1`,
+  load average 11-13): total 156.8 s, first group 148.1 s, 1 round, 2 groups, set-a all `Found`;
+  the round's layers 6.24 s and 3 first guesses 141.91 s. With this round in the models of
+  "Costs" (the other costs from the processor-only row): `F` 162.1 s, `T_B` 690.6 s, against the
+  gate of 60 s and 180 s for using full everywhere (60 % of the Windows budget).
+
+So processor-only machines keep `light()` (`profile_for`), with app-level right-group 0.67
+against 0.83: full on the processor breaks the 5-minute Windows budget, and the board with "Look
+for this watermark" is the answer to the photos light misses.
+
+The two plain photos ending in a group were traced: each makes a group from its own first guess
+(a drawing of scene), and other photos join it with "?" only, except under `light()`, where one
+plain photo joins the text group as `Found` on a scene it shares with that group's frame photo
+(the synthetic photos are cropped from 8 shared scenes, a fixture artifact). Two rules pin this:
+no plain photo is `Found` or a yellow check in a group beside another sure photo
+(`plain_sure_beside_others`, asserted for `full()` in `real_guesses_find_the_fixed_group` and
+`profile_recall_on_the_mixed_set`), and a group's frame photo has a "?" unless another photo
+joined the group as `Found` or a yellow check (`unconfirmed_frame_is_unsure`), so a drawing of
+scene is never cleaned without a look.
 
 ## App timings (Plan 2c, groups board)
 
@@ -1271,7 +1298,8 @@ group 27.5 s, 1 round, 2 groups, `photos_prepared` 9 of 9 photos, 3 first guesse
 ### `F`, `T_A`, `T_B` per machine and profile
 
 `F` = first group, `T_A` = all of a 200-photo set with one watermark, `T_B` = the mixed 200-photo
-set (formulas of "Costs" above), models warm.
+set (formulas of "Costs" above), models warm. These are models with a compact drawing: the
+measured scenario B misses 300 s, see "Known budget miss" in the next section.
 
 | Set | Machine, profile | F | T_A | T_B | Load average |
 |---|---|---|---|---|---|

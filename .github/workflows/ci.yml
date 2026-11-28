@@ -78,7 +78,9 @@ jobs:
         run: scripts/fetch-models.ps1
       - run: cargo test --workspace --release
       # The stand-in for the Windows PC (no graphics card): the finding costs of the light
-      # profile on synthetic 24 MP photos, with the Windows targets asserted.
+      # profile on synthetic 24 MP photos, with the Windows targets asserted. These are models
+      # with a compact drawing; the measured 200-photo scenario B misses its 300 s budget (see
+      # "Known budget miss" in docs/notes/thresholds.md), so a green step does not mean it is met.
       - name: Finding costs
         env:
           PUW_BUDGET: windows
