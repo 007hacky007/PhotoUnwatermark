@@ -1045,6 +1045,14 @@ mod platform {
     const KEEP_PARTIAL: &[&str] = &["segmenter", "lama"];
 }
 
+/// Locks down where this process looks for DLLs: only System32 and folders added on purpose, never
+/// the current folder or the exe's folder, so a planted `DirectML.dll` is not picked up. Call it
+/// first thing in `main`. Does nothing off Windows.
+pub fn harden_dll_search() {
+    #[cfg(windows)]
+    platform::harden_dll_search();
+}
+
 #[cfg(windows)]
 mod platform {
     use super::{CpuReason, GpuProvider};
@@ -1074,11 +1082,24 @@ mod platform {
     }
 
     const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+    const LOAD_LIBRARY_SEARCH_USER_DIRS: u32 = 0x0000_0400;
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        fn SetDefaultDllDirectories(flags: u32) -> i32;
         fn SetDllDirectoryW(path: *const u16) -> i32;
         fn LoadLibraryExW(file: *const u16, reserved: *mut c_void, flags: u32) -> *mut c_void;
+    }
+
+    /// Searches System32 and the folders added with `SetDllDirectoryW` only. An empty
+    /// `SetDllDirectoryW` also removes the current folder from the legacy search.
+    pub(super) fn harden_dll_search() {
+        // SAFETY: plain calls with constant arguments; the empty string is NUL-terminated.
+        unsafe {
+            SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS);
+            SetDllDirectoryW([0u16].as_ptr());
+        }
     }
 
     fn wide(path: &Path) -> Vec<u16> {
