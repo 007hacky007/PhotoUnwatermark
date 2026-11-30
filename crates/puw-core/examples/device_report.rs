@@ -65,9 +65,7 @@ fn main() {
             (None, "none") => true,
             // Resolved to System32, or not found at all; never the exe's folder.
             (None, "system") => true,
-            (Some(path), "system") => path
-                .parent()
-                .is_some_and(|p| Some(p.to_path_buf()) == system32()),
+            (Some(path), "system") => path.parent().is_some_and(|p| in_system32(p)),
             (Some(path), dir) if dir != "none" => {
                 let want = std::path::absolute(dir).unwrap_or_else(|_| dir.into());
                 path.parent().is_some_and(|p| {
@@ -139,9 +137,14 @@ fn module_path(name: &str) -> Option<PathBuf> {
     )))
 }
 
+/// Whether `dir` is the System32 folder (Windows reports it as `SYSTEM32`, so the case is ignored).
 #[cfg(windows)]
-fn system32() -> Option<PathBuf> {
-    std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32"))
+fn in_system32(dir: &std::path::Path) -> bool {
+    std::env::var_os("SystemRoot").is_some_and(|r| {
+        let want = PathBuf::from(r).join("System32");
+        dir.to_string_lossy()
+            .eq_ignore_ascii_case(&want.to_string_lossy())
+    })
 }
 
 /// Loads `name` by bare name with default flags, as the delay-load helper does.
@@ -167,7 +170,7 @@ fn planted_modules_from_system32() -> bool {
             continue;
         };
         println!("{name}: loaded from {}", path.display());
-        if path.parent().map(|p| p.to_path_buf()) != system32() {
+        if !path.parent().is_some_and(in_system32) {
             eprintln!("{name} did not come from System32");
             ok = false;
         }
@@ -194,8 +197,8 @@ fn planted_modules_from_system32() -> bool {
 }
 
 #[cfg(not(windows))]
-fn system32() -> Option<PathBuf> {
-    None
+fn in_system32(_dir: &std::path::Path) -> bool {
+    false
 }
 
 #[cfg(not(windows))]
