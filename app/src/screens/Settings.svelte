@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { appStatus, chooseFolder, getSettings, removeDownloadedData, setSettings } from '../lib/api';
+  import { appStatus, chooseFolder, downloadSize, getSettings, removeDownloadedData, setSettings } from '../lib/api';
   import DeviceChip from '../lib/components/DeviceChip.svelte';
   import Dialog from '../lib/components/Dialog.svelte';
   import { copy } from '../lib/copy';
@@ -25,6 +25,8 @@
   let confirming = $state(false);
   let removing = $state(false);
   let removeError: string | null = $state(null);
+  /** The whole download in megabytes, for "Remove downloaded data"; null until known. */
+  let size: number | null = $state(null);
 
   const id = $props.id();
   const details: { value: Detail; label: string; help: string }[] = [
@@ -46,6 +48,14 @@
 
   // The platform comes first, so the device part never shows the wrong wording.
   onMount(async () => {
+    Promise.resolve()
+      .then(() => downloadSize())
+      .then((mb) => {
+        if (typeof mb === 'number' && mb > 0) size = mb;
+      })
+      .catch(() => {
+        // The list then leaves the size out.
+      });
     const [system, result] = await Promise.allSettled([appStatus(), getSettings()]);
     platform = system.status === 'fulfilled' ? system.value.platform : '';
     if (result.status === 'fulfilled') show(result.value);
@@ -262,7 +272,7 @@
   <Dialog title={copy.settings.removeDataTitle} onClose={closeConfirm}>
     <p>{copy.settings.removeDataIntro}</p>
     <ul>
-      {#each copy.settings.removeDataItems as item (item)}
+      {#each copy.settings.removeDataItems(size) as item (item)}
         <li>{item}</li>
       {/each}
     </ul>

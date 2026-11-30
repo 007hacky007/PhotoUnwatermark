@@ -5,6 +5,7 @@ import type { FindReport, ProgressEvent } from '../lib/types';
 vi.mock('../lib/api', () => ({
   appStatus: vi.fn(),
   downloadModels: vi.fn(),
+  downloadSize: vi.fn(async () => 690),
   cancelJob: vi.fn(),
   findGroups: vi.fn(),
   clearBoard: vi.fn(),

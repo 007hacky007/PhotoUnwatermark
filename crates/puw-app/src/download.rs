@@ -14,6 +14,15 @@ use std::time::Duration;
 const RELEASE_URL: &str =
     "https://github.com/007hacky007/PhotoUnwatermark/releases/download/models-v2/";
 
+/// Where the graphics card helper is published.
+const HELPER_URL: &str =
+    "https://github.com/007hacky007/PhotoUnwatermark/releases/download/gpu-helper-v1/";
+
+/// Size of the graphics card helper (`DirectML.dll` 1.15.4, x64), as published by
+/// `scripts/publish-gpu-helper.sh`.
+pub const HELPER_BYTES: u64 = 18_527_776;
+const HELPER_SHA256: &str = "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1";
+
 /// Waits before the second and third attempt at a file.
 const BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
@@ -89,6 +98,51 @@ pub fn model_assets_at(base_url: &str) -> Vec<Asset> {
     ]
 }
 
+/// The graphics card helper from the project's release: `DirectML.dll` on Windows, nothing
+/// on other systems.
+pub fn helper_assets() -> Vec<Asset> {
+    helper_assets_at(HELPER_URL)
+}
+
+/// The same files served from another base URL (used by tests).
+pub fn helper_assets_at(base_url: &str) -> Vec<Asset> {
+    if !cfg!(windows) {
+        return vec![];
+    }
+    let base = base_url.trim_end_matches('/');
+    vec![Asset {
+        name: "DirectML.dll",
+        url: format!("{base}/DirectML.dll"),
+        sha256: HELPER_SHA256,
+        bytes: HELPER_BYTES,
+    }]
+}
+
+/// Each asset with the folder it goes to: the models to `dirs.models`, the helper to
+/// `dirs.gpu`.
+pub fn pair_assets(
+    dirs: &DataDirs,
+    models: Vec<Asset>,
+    helper: Vec<Asset>,
+) -> Vec<(PathBuf, Asset)> {
+    let models = models.into_iter().map(|a| (dirs.models.clone(), a));
+    let helper = helper.into_iter().map(|a| (dirs.gpu.clone(), a));
+    models.chain(helper).collect()
+}
+
+/// What the first launch downloads, each file with its folder: the models and, on Windows,
+/// the graphics card helper.
+pub fn first_launch_assets(dirs: &DataDirs) -> Vec<(PathBuf, Asset)> {
+    pair_assets(dirs, model_assets(), helper_assets())
+}
+
+/// The size of `assets` in megabytes (1 MB = 1,000,000 bytes), rounded to the nearest 10 MB,
+/// as the welcome text shows it.
+pub fn download_megabytes(assets: &[Asset]) -> u64 {
+    let bytes: u64 = assets.iter().map(|a| a.bytes).sum();
+    (bytes + 5_000_000) / 10_000_000 * 10
+}
+
 fn hash_path(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.sha256"))
 }
@@ -114,6 +168,15 @@ pub fn missing(dir: &Path, assets: &[Asset]) -> Vec<Asset> {
     assets
         .iter()
         .filter(|a| !is_present(dir, a))
+        .cloned()
+        .collect()
+}
+
+/// [`missing`] for assets that each name their folder.
+pub fn missing_in(items: &[(PathBuf, Asset)]) -> Vec<(PathBuf, Asset)> {
+    items
+        .iter()
+        .filter(|(dir, a)| !is_present(dir, a))
         .cloned()
         .collect()
 }
@@ -166,13 +229,49 @@ pub fn download_with_options(
     backoff: &[Duration],
     read_timeout: Duration,
 ) -> std::result::Result<(), DownloadError> {
-    for a in assets {
+    let items: Vec<(PathBuf, Asset)> = assets
+        .iter()
+        .map(|a| (dir.to_path_buf(), a.clone()))
+        .collect();
+    download_all_with_options(&items, on_progress, cancel, backoff, read_timeout)
+}
+
+/// [`download`] for assets that each name their folder (see [`first_launch_assets`]), with
+/// one progress across all of them.
+pub fn download_all(
+    items: &[(PathBuf, Asset)],
+    on_progress: &(dyn Fn(DownloadProgress) + Sync),
+    cancel: &AtomicBool,
+) -> std::result::Result<(), DownloadError> {
+    download_all_with_backoff(items, on_progress, cancel, &BACKOFF)
+}
+
+/// [`download_all`] with explicit waits between attempts.
+pub fn download_all_with_backoff(
+    items: &[(PathBuf, Asset)],
+    on_progress: &(dyn Fn(DownloadProgress) + Sync),
+    cancel: &AtomicBool,
+    backoff: &[Duration],
+) -> std::result::Result<(), DownloadError> {
+    download_all_with_options(items, on_progress, cancel, backoff, READ_TIMEOUT)
+}
+
+fn download_all_with_options(
+    items: &[(PathBuf, Asset)],
+    on_progress: &(dyn Fn(DownloadProgress) + Sync),
+    cancel: &AtomicBool,
+    backoff: &[Duration],
+    read_timeout: Duration,
+) -> std::result::Result<(), DownloadError> {
+    for (_, a) in items {
         check_name(a.name)?;
     }
     if cancel.load(Ordering::Relaxed) {
         return Err(DownloadError::Cancelled);
     }
-    std::fs::create_dir_all(dir).map_err(disk)?;
+    for (dir, _) in items {
+        std::fs::create_dir_all(dir).map_err(disk)?;
+    }
 
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -183,14 +282,14 @@ pub fn download_with_options(
         .build()
         .into();
 
-    let total_bytes = assets.iter().map(|a| a.bytes).sum();
+    let total_bytes = items.iter().map(|(_, a)| a.bytes).sum();
     let mut progress = Progress {
         on_progress,
         total_bytes,
         high: 0,
     };
     let mut base = 0;
-    for asset in assets {
+    for (dir, asset) in items {
         if is_present(dir, asset) {
             base += asset.bytes;
             progress.emit(base, asset.name);
@@ -422,8 +521,8 @@ fn transfer(
     Ok(written)
 }
 
-/// Delete the downloaded models, the watermark pictures and the model cache. The
-/// settings file stays.
+/// Delete the downloaded models, the graphics card helper, the watermark pictures and the
+/// model cache. The settings file stays.
 pub fn remove_downloaded_data(dirs: &DataDirs) -> Result<()> {
     for dir in [&dirs.models, &dirs.watermarks, &dirs.cache] {
         match std::fs::remove_dir_all(dir) {
@@ -431,5 +530,30 @@ pub fn remove_downloaded_data(dirs: &DataDirs) -> Result<()> {
             _ => {}
         }
     }
-    Ok(())
+    remove_helper(&dirs.gpu)
+}
+
+/// Deletes the helper folder. Windows keeps a DLL this process has loaded from being deleted:
+/// then that file stays with its checksum note (so it still counts as present and is not
+/// downloaded over while in use) and goes with the next removal.
+fn remove_helper(dir: &Path) -> Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other.map_err(Error::Io)?,
+    };
+    let mut files: Vec<PathBuf> = entries
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<_>>()
+        .map_err(Error::Io)?;
+    // The notes last, so a file that cannot be deleted keeps its note.
+    files.sort_by_key(|p| p.extension().is_some_and(|x| x == "sha256"));
+    for f in &files {
+        if std::fs::remove_file(f).is_err() {
+            return Ok(());
+        }
+    }
+    match std::fs::remove_dir(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::Io(e).into()),
+        _ => Ok(()),
+    }
 }

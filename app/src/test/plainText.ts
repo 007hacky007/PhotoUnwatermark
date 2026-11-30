@@ -13,9 +13,11 @@ export const BANNED = {
     'marking',
     'unmark',
     'unmarked',
+    'dll',
+    'dlls',
   ],
   /** Never shown anywhere inside a word, in any case. */
-  parts: ['inpaint', 'segment', 'threshold', 'dilat', 'onnx', 'tensor'],
+  parts: ['inpaint', 'segment', 'threshold', 'dilat', 'onnx', 'tensor', 'directml'],
   /**
    * Hyphen, non-breaking hyphen, figure dash, en and em dash, bar, minus sign, and the small
    * em dash, small and full-width hyphen-minus.

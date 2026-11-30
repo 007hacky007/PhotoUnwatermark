@@ -12,6 +12,8 @@ pub struct DataDirs {
     pub watermarks: PathBuf,
     /// Compiled-model cache, rebuilt on demand.
     pub cache: PathBuf,
+    /// The graphics card helper (`DirectML.dll` on Windows); empty elsewhere.
+    pub gpu: PathBuf,
     /// The settings file.
     pub settings: PathBuf,
 }
@@ -35,13 +37,20 @@ impl DataDirs {
             models: root.join("models"),
             watermarks: root.join("watermarks"),
             cache: root.join("cache"),
+            gpu: root.join("gpu"),
             settings: root.join("settings.json"),
         }
     }
 
     /// Create the folders that do not exist yet.
     pub fn ensure(&self) -> Result<()> {
-        for dir in [&self.root, &self.models, &self.watermarks, &self.cache] {
+        for dir in [
+            &self.root,
+            &self.models,
+            &self.watermarks,
+            &self.cache,
+            &self.gpu,
+        ] {
             std::fs::create_dir_all(dir).map_err(Error::Io)?;
         }
         Ok(())
@@ -58,6 +67,7 @@ mod tests {
         assert_eq!(d.models, Path::new("/x/models"));
         assert_eq!(d.watermarks, Path::new("/x/watermarks"));
         assert_eq!(d.cache, Path::new("/x/cache"));
+        assert_eq!(d.gpu, Path::new("/x/gpu"));
         assert_eq!(d.settings, Path::new("/x/settings.json"));
     }
 
@@ -66,7 +76,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let d = DataDirs::at(&t.path().join("data"));
         d.ensure().unwrap();
-        assert!(d.models.is_dir() && d.watermarks.is_dir() && d.cache.is_dir());
+        assert!(d.models.is_dir() && d.watermarks.is_dir() && d.cache.is_dir() && d.gpu.is_dir());
         d.ensure().unwrap();
     }
 

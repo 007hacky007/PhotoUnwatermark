@@ -196,18 +196,52 @@ pub struct AppStatus {
 
 #[tauri::command]
 pub async fn app_status(app: AppHandle, shell: State<'_, Shell>) -> Res<AppStatus> {
-    let models = shell.dirs.models.clone();
-    let missing = blocking(move || Ok(download::missing(&models, &download::model_assets())));
-    let missing_bytes: u64 = missing.await?.iter().map(|a| a.bytes).sum();
+    let dirs = shell.dirs.clone();
+    let missing = blocking(move || {
+        let models = download::missing(&dirs.models, &download::model_assets());
+        let all = download::missing_in(&download::first_launch_assets(&dirs));
+        Ok((models.is_empty(), all))
+    });
+    let (models_ready, all) = missing.await?;
     Ok(AppStatus {
-        models_ready: missing_bytes == 0,
-        missing_bytes,
+        models_ready,
+        missing_bytes: all.iter().map(|(_, a)| a.bytes).sum(),
         platform: std::env::consts::OS,
         version: app.package_info().version.to_string(),
     })
 }
 
-/// Downloads the missing models (resuming partial files), reporting progress across all files.
+/// The whole first-launch download (the models and, on Windows, the graphics card helper) in
+/// megabytes, rounded to 10 MB, for the welcome text and "Remove downloaded data".
+#[tauri::command]
+pub async fn download_size(shell: State<'_, Shell>) -> Res<u64> {
+    let assets: Vec<_> = download::first_launch_assets(&shell.dirs)
+        .into_iter()
+        .map(|(_, a)| a)
+        .collect();
+    Ok(download::download_megabytes(&assets))
+}
+
+/// Sends throttled progress to `on_event` while `run` downloads, then the last report.
+fn with_throttle<T>(
+    on_event: &Channel<DownloadProgress>,
+    run: impl FnOnce(&(dyn Fn(DownloadProgress) + Sync)) -> T,
+) -> T {
+    let throttle = Throttle::new(DOWNLOAD_EVENT_GAP);
+    let report = |p: DownloadProgress| {
+        if let Some(p) = throttle.offer(Instant::now(), p) {
+            let _ = on_event.send(p);
+        }
+    };
+    let result = run(&report);
+    if let Some(p) = throttle.finish() {
+        let _ = on_event.send(p);
+    }
+    result
+}
+
+/// Downloads the missing models and, on Windows, the graphics card helper (resuming partial
+/// files), reporting progress across all files.
 #[tauri::command]
 pub async fn download_models(
     shell: State<'_, Shell>,
@@ -215,21 +249,27 @@ pub async fn download_models(
     job: Option<u64>,
 ) -> Res<()> {
     let (_run, cancel) = DownloadRun::start(&shell, job)?;
-    let models = shell.dirs.models.clone();
+    let items = download::first_launch_assets(&shell.dirs);
     blocking(move || {
-        let throttle = Throttle::new(DOWNLOAD_EVENT_GAP);
-        let report = |p: DownloadProgress| {
-            if let Some(p) = throttle.offer(Instant::now(), p) {
-                let _ = on_event.send(p);
-            }
-        };
-        let result = download::download(&models, &download::model_assets(), &report, &cancel);
-        if let Some(p) = throttle.finish() {
-            let _ = on_event.send(p);
-        }
+        let result = with_throttle(&on_event, |report| {
+            download::download_all(&items, report, &cancel)
+        });
         Ok(result?)
     })
     .await
+}
+
+/// Downloads the graphics card helper (the "why?" dialog's fix); the models load again with
+/// the graphics card when next needed.
+#[tauri::command]
+pub async fn download_helper(
+    shell: State<'_, Shell>,
+    on_event: Channel<DownloadProgress>,
+    job: Option<u64>,
+) -> Res<()> {
+    let (_run, cancel) = DownloadRun::start(&shell, job)?;
+    let core = shell.core.clone();
+    blocking(move || with_throttle(&on_event, |report| core.download_helper(report, &cancel))).await
 }
 
 /// Asks the job (or download) started with ticket `job` to stop, and nothing else. When it

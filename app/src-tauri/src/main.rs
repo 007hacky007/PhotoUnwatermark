@@ -98,6 +98,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::app_status,
             commands::download_models,
+            commands::download_size,
+            commands::download_helper,
             commands::cancel_job,
             commands::remove_downloaded_data,
             commands::add_paths,

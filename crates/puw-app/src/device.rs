@@ -25,7 +25,7 @@ pub enum DeviceFix {
     UseProcessor,
     /// Use the graphics card from now on.
     UseGraphicsCard,
-    /// Download the graphics card helper. Never offered yet: Plan 3 adds the helper.
+    /// Download the graphics card helper (Windows, when it is missing).
     DownloadHelper { bytes: u64 },
 }
 
@@ -171,13 +171,18 @@ fn joined(lines: Vec<String>) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// Why the processor runs on Windows when the graphics card helper is not there.
+const HELPER_MISSING: &str = "The graphics card helper is not downloaded.";
+
 /// The device chip's status for `report` (`None` before the engine exists). `Gpu` only when
 /// every loaded model runs on the graphics card. With `prefer_gpu` off the reason is always the
-/// person's own choice.
+/// person's own choice. On Windows the engine tries the graphics card only with the helper
+/// (`helper_present`); without it the processor runs and the helper download is offered.
 pub fn device_status(
     report: Option<&DeviceReport>,
     prefer_gpu: bool,
     platform: Platform,
+    helper_present: bool,
 ) -> DeviceStatus {
     let loaded: Vec<(&str, &Backend)> = report
         .map(|r| {
@@ -193,6 +198,20 @@ pub fn device_status(
             reason: None,
             details: None,
             fixes: vec![],
+        };
+    }
+
+    if platform == Platform::Windows && prefer_gpu && !helper_present {
+        return DeviceStatus {
+            state: DeviceState::Cpu,
+            reason: Some(HELPER_MISSING.into()),
+            details: None,
+            fixes: vec![
+                DeviceFix::DownloadHelper {
+                    bytes: crate::download::HELPER_BYTES,
+                },
+                DeviceFix::UseProcessor,
+            ],
         };
     }
 
@@ -310,13 +329,13 @@ mod tests {
     #[test]
     fn device_status_cases() {
         let w = Platform::Windows;
-        let s = |r: &DeviceReport| device_status(Some(r), true, w);
+        let s = |r: &DeviceReport| device_status(Some(r), true, w, true);
 
         // Nothing loaded yet.
         for st in [
-            device_status(None, true, w),
-            device_status(Some(&report(None, None, None)), true, w),
-            device_status(None, false, Platform::MacOs),
+            device_status(None, true, w, true),
+            device_status(Some(&report(None, None, None)), true, w, true),
+            device_status(None, false, Platform::MacOs, true),
         ] {
             assert_eq!(st.state, DeviceState::NotStarted);
             assert_eq!((st.reason, st.details, st.fixes), (None, None, vec![]));
@@ -381,7 +400,7 @@ mod tests {
         ];
         for (reason, sentence, detail, fixes) in cases {
             let prefer_gpu = reason != CpuReason::NotRequested;
-            let st = device_status(Some(&all(cpu(reason.clone()))), prefer_gpu, w);
+            let st = device_status(Some(&all(cpu(reason.clone()))), prefer_gpu, w, true);
             assert_eq!(st.state, DeviceState::Cpu, "{reason:?}");
             assert_eq!(st.reason.as_deref(), Some(sentence), "{reason:?}");
             assert_eq!(st.fixes, fixes, "{reason:?}");
@@ -407,7 +426,7 @@ mod tests {
             Some(gpu("DirectML")),
             Some(cpu(CpuReason::RunFailed("lost".into()))),
         );
-        let st = device_status(Some(&r), true, Platform::Windows);
+        let st = device_status(Some(&r), true, Platform::Windows, true);
         assert_eq!(st.state, DeviceState::Cpu);
         assert_eq!(
             st.reason.as_deref(),
@@ -426,7 +445,7 @@ mod tests {
     #[test]
     fn device_status_says_the_processor_was_chosen_when_it_was() {
         let r = all(cpu(CpuReason::ProviderUnavailable("none".into())));
-        let st = device_status(Some(&r), false, Platform::Windows);
+        let st = device_status(Some(&r), false, Platform::Windows, true);
         assert_eq!(
             st.reason.as_deref(),
             Some("You chose the processor in Settings.")
@@ -445,7 +464,7 @@ mod tests {
         let r = all(cpu(CpuReason::ProviderUnavailable(
             "This Mac has no Neural Engine".into(),
         )));
-        let st = device_status(Some(&r), true, mac);
+        let st = device_status(Some(&r), true, mac, true);
         assert_eq!(st.state, DeviceState::Cpu);
         assert_eq!(
             st.reason.as_deref(),
@@ -470,7 +489,7 @@ mod tests {
             }),
             Some(gpu("Core ML")),
         );
-        let st = device_status(Some(&r), true, mac);
+        let st = device_status(Some(&r), true, mac, true);
         assert_eq!(st.state, DeviceState::Gpu);
         let reason = st.reason.unwrap();
         assert_eq!(
@@ -487,7 +506,7 @@ mod tests {
         );
 
         // A share elsewhere says "graphics hardware".
-        let st = device_status(Some(&r), true, Platform::Windows);
+        let st = device_status(Some(&r), true, Platform::Windows, true);
         assert_eq!(
             st.reason.as_deref(),
             Some("Part of the work runs on the graphics hardware and part on the processor.")
@@ -537,7 +556,7 @@ mod tests {
         ];
         for (reason, sentence, fixes) in cases {
             let prefer_gpu = reason != CpuReason::NotRequested;
-            let st = device_status(Some(&all(cpu(reason.clone()))), prefer_gpu, mac);
+            let st = device_status(Some(&all(cpu(reason.clone()))), prefer_gpu, mac, true);
             assert_eq!(st.state, DeviceState::Cpu, "{reason:?}");
             assert_eq!(st.reason.as_deref(), Some(sentence), "{reason:?}");
             assert_eq!(st.fixes, fixes, "{reason:?}");
@@ -548,7 +567,9 @@ mod tests {
             gpu_nodes: 1,
             total_nodes: 2,
         }));
-        let details = device_status(Some(&partial), true, mac).details.unwrap();
+        let details = device_status(Some(&partial), true, mac, true)
+            .details
+            .unwrap();
         assert!(
             details.contains("the Neural Engine can run 1 of 2 steps"),
             "{details}"
@@ -561,6 +582,7 @@ mod tests {
             Some(&all(cpu(CpuReason::LoadFailed("x".into())))),
             true,
             Platform::Windows,
+            true,
         );
         let json = serde_json::to_value(&st).unwrap();
         assert_eq!(json["state"], "cpu");
@@ -576,5 +598,103 @@ mod tests {
         assert_eq!(fix, UseGraphicsCard);
         let helper: DeviceFix = serde_json::from_str(r#"{"downloadHelper":{"bytes":5}}"#).unwrap();
         assert_eq!(helper, DownloadHelper { bytes: 5 });
+    }
+
+    #[test]
+    fn helper_missing_offers_download() {
+        assert_eq!(
+            HELPER_MISSING,
+            "The graphics card helper is not downloaded."
+        );
+        let w = Platform::Windows;
+        // The engine never tries the graphics card without the helper.
+        let r = all(cpu(CpuReason::NotRequested));
+        let st = device_status(Some(&r), true, w, false);
+        assert_eq!(st.state, DeviceState::Cpu);
+        assert_eq!(st.reason.as_deref(), Some(HELPER_MISSING));
+        assert_eq!(
+            st.fixes,
+            vec![
+                DownloadHelper {
+                    bytes: crate::download::HELPER_BYTES
+                },
+                UseProcessor
+            ]
+        );
+        assert_eq!(crate::download::HELPER_BYTES, 18_527_776);
+        assert_plain(HELPER_MISSING);
+        assert!(!HELPER_MISSING.to_lowercase().contains("dll"));
+
+        // Only the face finder loaded: the same.
+        let st = device_status(
+            Some(&report(None, None, Some(cpu(CpuReason::NotRequested)))),
+            true,
+            w,
+            false,
+        );
+        assert_eq!(st.reason.as_deref(), Some(HELPER_MISSING));
+
+        // Nothing loaded yet: still nothing to say.
+        assert_eq!(
+            device_status(None, true, w, false).state,
+            DeviceState::NotStarted
+        );
+
+        // The processor chosen: the choice is the reason, not the helper.
+        let st = device_status(Some(&r), false, w, false);
+        assert_eq!(
+            st.reason.as_deref(),
+            Some("You chose the processor in Settings.")
+        );
+        assert_eq!(st.fixes, vec![UseGraphicsCard]);
+    }
+
+    #[test]
+    fn helper_present_changes_nothing() {
+        let w = Platform::Windows;
+        let reports = [
+            all(gpu("DirectML")),
+            all(cpu(CpuReason::NotRequested)),
+            all(cpu(CpuReason::LoadFailed("bad graph".into()))),
+            all(cpu(CpuReason::RunFailed("lost".into()))),
+            all(cpu(CpuReason::ProviderUnavailable("no adapter".into()))),
+        ];
+        for r in &reports {
+            for prefer_gpu in [true, false] {
+                let with = device_status(Some(r), prefer_gpu, w, true);
+                assert_ne!(with.reason.as_deref(), Some(HELPER_MISSING), "{r:?}");
+                assert!(
+                    !with
+                        .fixes
+                        .iter()
+                        .any(|f| matches!(f, DownloadHelper { .. })),
+                    "{r:?}"
+                );
+            }
+        }
+        let st = device_status(Some(&reports[2]), true, w, true);
+        assert_eq!(
+            st.reason.as_deref(),
+            Some("The graphics card could not load the watermark remover.")
+        );
+        assert_eq!(st.fixes, vec![TryAgain, UseProcessor]);
+    }
+
+    #[test]
+    fn mac_never_needs_helper() {
+        let mac = Platform::MacOs;
+        for r in [
+            all(gpu("Core ML")),
+            all(cpu(CpuReason::NotRequested)),
+            all(cpu(CpuReason::ProviderUnavailable(NO_NEURAL_ENGINE.into()))),
+        ] {
+            for prefer_gpu in [true, false] {
+                assert_eq!(
+                    device_status(Some(&r), prefer_gpu, mac, false),
+                    device_status(Some(&r), prefer_gpu, mac, true),
+                    "{r:?}"
+                );
+            }
+        }
     }
 }

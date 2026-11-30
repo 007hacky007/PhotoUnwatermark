@@ -3,9 +3,6 @@
 
 import type { GroupCount } from './types';
 
-/** The whole model download, in megabytes (1 MB = 1,000,000 bytes). Matches the welcome text. */
-export const DOWNLOAD_MEGABYTES = 690;
-
 const photos = (n: number) => `${n} ${n === 1 ? 'photo' : 'photos'}`;
 /** "Group 1: 140 photos. Group 2: 52 photos. Still looking at 38 photos." (the last when left > 0) */
 const groupSentences = (list: readonly GroupCount[], left: number): string[] => {
@@ -60,8 +57,11 @@ export const copy = {
     removeData: 'Remove downloaded data',
     removeDataTitle: 'Remove downloaded data?',
     removeDataIntro: 'This removes:',
-    removeDataItems: [
-      'The watermark remover the app downloaded (about 690 MB)',
+    /** `megabytes` is the whole download (`downloadSize`), null until it is known. */
+    removeDataItems: (megabytes: number | null) => [
+      megabytes === null
+        ? 'The watermark remover the app downloaded'
+        : `The watermark remover the app downloaded (about ${megabytes} MB)`,
       'Your saved watermarks',
     ],
     removeDataKeeps: 'Your settings stay. The app downloads the watermark remover again before its next use.',
@@ -102,18 +102,21 @@ export const copy = {
   },
   welcome: {
     intro: 'PhotoUnwatermark removes watermarks from a whole set of photos in a few clicks.',
-    needsDownload:
-      'The app needs to download its watermark remover once (about 690 MB). Your photos never leave this computer.',
+    /** `megabytes` is the whole download (`downloadSize`), about 690 MB on Macs; null until it is known. */
+    needsDownload: (megabytes: number | null) =>
+      megabytes === null
+        ? 'The app needs to download its watermark remover once. Your photos never leave this computer.'
+        : `The app needs to download its watermark remover once (about ${megabytes} MB). Your photos never leave this computer.`,
     download: 'Download',
     pause: 'Pause',
     resume: 'Resume',
-    pausedAt: (done: number) => `Paused at ${done} MB of ${DOWNLOAD_MEGABYTES} MB.`,
+    pausedAt: (done: number, total: number) => `Paused at ${done} MB of ${total} MB.`,
     tryAgain: 'Try again',
     downloading: 'Downloading the watermark remover...',
-    progress: (done: number) => `${done} MB of ${DOWNLOAD_MEGABYTES} MB`,
+    progress: (done: number, total: number) => `${done} MB of ${total} MB`,
     /** The size and, once the speed is known, the time left: "440 MB of 690 MB - about 2 minutes left". */
-    progressLeft: (done: number, left: string | null) =>
-      left === null ? `${done} MB of ${DOWNLOAD_MEGABYTES} MB` : `${done} MB of ${DOWNLOAD_MEGABYTES} MB - ${left}`,
+    progressLeft: (done: number, total: number, left: string | null) =>
+      left === null ? `${done} MB of ${total} MB` : `${done} MB of ${total} MB - ${left}`,
     failed: 'The download did not finish.',
   },
   loading: {
@@ -378,6 +381,8 @@ export const copy = {
     showDetails: 'Show details',
     hideDetails: 'Hide details',
     fixFailed: 'That did not work. Please try again.',
+    downloadingHelper: 'Downloading the graphics card helper...',
+    helperProgress: (done: number, total: number) => `${done} MB of ${total} MB`,
     fixes: {
       downloadHelper: (megabytes: number) => `Download GPU helper (${megabytes} MB)`,
       tryAgain: 'Try again',

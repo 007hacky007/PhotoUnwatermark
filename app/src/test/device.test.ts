@@ -1,11 +1,13 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppStatus, DeviceStatus } from '../lib/types';
+import type { AppStatus, DeviceStatus, DownloadProgress } from '../lib/types';
 
 vi.mock('../lib/api', () => ({
   appStatus: vi.fn(),
   deviceStatus: vi.fn(),
   deviceFix: vi.fn(),
+  downloadHelper: vi.fn(),
+  cancelJob: vi.fn(),
 }));
 
 import * as api from '../lib/api';
@@ -17,6 +19,7 @@ import { assertPlainText } from './plainText';
 const appStatus = vi.mocked(api.appStatus);
 const deviceStatus = vi.mocked(api.deviceStatus);
 const deviceFix = vi.mocked(api.deviceFix);
+const downloadHelper = vi.mocked(api.downloadHelper);
 
 const status = (platform: string): AppStatus => ({ modelsReady: true, missingBytes: 0, platform, version: '0.1.0' });
 const gpu: DeviceStatus = { state: 'gpu', reason: null, details: null, fixes: [] };
@@ -184,6 +187,63 @@ describe('DeviceChip', () => {
     await fireEvent.click(screen.getByRole('button', { name: copy.device.fixes.tryAgain }));
     expect(await screen.findByText('The app is still working on your photos.')).toBeTruthy();
     expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+});
+
+const helperMissing: DeviceStatus = {
+  state: 'cpu',
+  reason: 'The graphics card helper is not downloaded.',
+  details: null,
+  fixes: [{ downloadHelper: { bytes: 18_527_776 } }, 'useProcessor'],
+};
+
+describe('DeviceChip helper download', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    appStatus.mockResolvedValue(status('windows'));
+  });
+
+  it('downloadHelperButtonShowsProgress', async () => {
+    deviceStatus.mockResolvedValueOnce(helperMissing).mockResolvedValue(gpu);
+    let emit: (p: DownloadProgress) => void = () => {};
+    let finish: () => void = () => {};
+    downloadHelper.mockImplementationOnce((onEvent) => {
+      emit = onEvent;
+      return new Promise<void>((resolve) => (finish = resolve));
+    });
+    const onChange = vi.fn();
+    render(DeviceChip, { onChange });
+    await fireEvent.click(await screen.findByRole('button', { name: copy.device.cpu }));
+    const dialog = screen.getByRole('dialog', { name: copy.device.whyTitle });
+    expect(within(dialog).getByText(helperMissing.reason!)).toBeTruthy();
+    assertPlainText(dialog);
+
+    await fireEvent.click(screen.getByRole('button', { name: copy.device.fixes.downloadHelper(19) }));
+    expect(downloadHelper).toHaveBeenCalledTimes(1);
+    expect(deviceFix).not.toHaveBeenCalled();
+    emit({ doneBytes: 9_263_888, totalBytes: 18_527_776, file: 'DirectML.dll' });
+    const bar = await within(dialog).findByRole('progressbar');
+    expect(bar.getAttribute('aria-valuenow')).toBe('50');
+    expect(within(dialog).getByText(copy.device.downloadingHelper)).toBeTruthy();
+    expect(within(dialog).getByText(copy.device.helperProgress(9, 19))).toBeTruthy();
+    assertPlainText(dialog);
+
+    finish();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText(copy.device.gpu)).toBeTruthy();
+    expect(deviceStatus).toHaveBeenCalledTimes(2);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('failedHelperDownloadSaysSo', async () => {
+    deviceStatus.mockResolvedValue(helperMissing);
+    downloadHelper.mockRejectedValueOnce({ message: 'The connection was lost.', details: 'raw' });
+    render(DeviceChip);
+    await fireEvent.click(await screen.findByRole('button', { name: copy.device.cpu }));
+    await fireEvent.click(screen.getByRole('button', { name: copy.device.fixes.downloadHelper(19) }));
+    expect(await screen.findByText('The connection was lost.')).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.queryByRole('progressbar')).toBeNull();
   });
 });
 

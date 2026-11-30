@@ -68,6 +68,13 @@ export const appStatus = () => invoke<AppStatus>('app_status');
 export const downloadModels = (onEvent: (p: DownloadProgress) => void) =>
   job((t) => invoke<void>('download_models', { onEvent: channel(onEvent), job: t }));
 
+/** The whole first-launch download in megabytes, rounded to 10 MB ("about 690 MB"). */
+export const downloadSize = () => invoke<number>('download_size');
+
+/** Downloads the graphics card helper (Windows); the models load again when next needed. */
+export const downloadHelper = (onEvent: (p: DownloadProgress) => void) =>
+  job((t) => invoke<void>('download_helper', { onEvent: channel(onEvent), job: t }));
+
 export const removeDownloadedData = () => invoke<void>('remove_downloaded_data');
 
 // Step 1: photos

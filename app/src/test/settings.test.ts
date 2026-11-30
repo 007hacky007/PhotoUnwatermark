@@ -8,6 +8,7 @@ vi.mock('../lib/api', () => ({
   setSettings: vi.fn(),
   chooseFolder: vi.fn(),
   removeDownloadedData: vi.fn(),
+  downloadSize: vi.fn(),
   deviceStatus: vi.fn(),
   deviceFix: vi.fn(),
   listSaved: vi.fn(),
@@ -48,6 +49,7 @@ const defaults: SettingsData = {
 
 async function openSettings(platform = 'windows', settings: SettingsData = defaults) {
   appStatus.mockResolvedValue(status(platform));
+  vi.mocked(api.downloadSize).mockResolvedValue(platform === 'windows' ? 710 : 690);
   getSettings.mockResolvedValue(settings);
   const wizard = createWizard();
   wizard.go('add');
@@ -218,7 +220,8 @@ describe('Settings', () => {
     await fireEvent.click(screen.getByRole('button', { name: copy.settings.removeData }));
     expect(removeDownloadedData).not.toHaveBeenCalled();
     let dialog = screen.getByRole('dialog', { name: copy.settings.removeDataTitle });
-    for (const item of copy.settings.removeDataItems) expect(within(dialog).getByText(item)).toBeTruthy();
+    for (const item of copy.settings.removeDataItems(710)) expect(within(dialog).getByText(item)).toBeTruthy();
+    expect(within(dialog).getByText(/about 710 MB/)).toBeTruthy();
     expect(within(dialog).getByText(copy.settings.removeDataKeeps)).toBeTruthy();
     assertPlainText(dialog);
 

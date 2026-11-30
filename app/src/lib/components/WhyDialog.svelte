@@ -4,6 +4,7 @@
   import { copy } from '../copy';
   import type { DeviceFix, DeviceStatus } from '../types';
   import Dialog from './Dialog.svelte';
+  import Waiting from './Waiting.svelte';
 
   type Props = {
     status: DeviceStatus;
@@ -14,15 +15,21 @@
     /** True while a fix is being applied. */
     working?: boolean;
     error?: string | null;
+    /** The graphics card helper download while it runs: bytes done and in all. */
+    helper?: { done: number; total: number } | null;
+    /** Stops the helper download. */
+    onStopHelper?: () => void;
   };
 
-  let { status, platform, onFix, onClose, working = false, error = null }: Props = $props();
+  let { status, platform, onFix, onClose, working = false, error = null, helper = null, onStopHelper }: Props = $props();
+
+  const mb = (bytes: number) => Math.round(bytes / 1_000_000);
 
   const id = $props.id();
   let showDetails = $state(false);
 
   function label(fix: DeviceFix): string {
-    if (typeof fix === 'object') return copy.device.fixes.downloadHelper(Math.round(fix.downloadHelper.bytes / 1_000_000));
+    if (typeof fix === 'object') return copy.device.fixes.downloadHelper(mb(fix.downloadHelper.bytes));
     if (fix === 'useGraphicsCard') {
       return platform === 'macos' ? copy.device.fixes.useNeuralEngine : copy.device.fixes.useGraphicsCard;
     }
@@ -36,6 +43,14 @@
   {/if}
   {#if error}
     <p class="error" role="alert">{error}</p>
+  {/if}
+  {#if helper !== null}
+    <Waiting
+      sentence={copy.device.downloadingHelper}
+      fraction={helper.total > 0 ? helper.done / helper.total : null}
+      detail={copy.device.helperProgress(Math.min(mb(helper.total), Math.floor(helper.done / 1_000_000)), mb(helper.total))}
+      onCancel={onStopHelper}
+    />
   {/if}
   {#if status.details}
     <div>

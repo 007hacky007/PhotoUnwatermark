@@ -741,3 +741,32 @@ fn find_leaves_out_unreadable_photo() {
         "{b:?}"
     );
 }
+
+/// Windows without the graphics card helper: the models load on the processor, and the chip
+/// offers the helper download.
+#[cfg(windows)]
+#[test]
+fn helper_missing_runs_on_processor() {
+    let Some(f) = model_fixture() else { return };
+    f.core
+        .set_settings(Settings {
+            prefer_gpu: true,
+            ..f.core.settings()
+        })
+        .unwrap();
+    assert!(!f.core.helper_present());
+    f.core
+        .ensure_models(&[ModelKind::Face], LoadPurpose::Finder, &noop)
+        .unwrap();
+    let face = f.core.engine().unwrap().report().face;
+    assert!(
+        matches!(face, Some(puw_core::Backend::Cpu { .. })),
+        "{face:?}"
+    );
+    let status = f.core.device_status();
+    assert_eq!(status.state, puw_app::DeviceState::Cpu);
+    assert_eq!(
+        status.reason.as_deref(),
+        Some("The graphics card helper is not downloaded.")
+    );
+}

@@ -199,6 +199,9 @@ describe('plainText', () => {
     expect(plainTextProblems('Inpainting...')).not.toEqual([]);
     expect(plainTextProblems('ONNX model')).not.toEqual([]);
     expect(plainTextProblems('Dilated area')).not.toEqual([]);
+    expect(plainTextProblems('Download DirectML.dll')).toEqual(['word "dll"', '"directml"']);
+    expect(plainTextProblems('the DLL is missing')).not.toEqual([]);
+    expect(plainTextProblems('DIRECTML error')).not.toEqual([]);
     expect(plainTextProblems('slow \u2013 why')).not.toEqual([]);
     expect(plainTextProblems('\u22121')).not.toEqual([]);
     expect(plainTextProblems('slow - why? → ...')).toEqual([]);

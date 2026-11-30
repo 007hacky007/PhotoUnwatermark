@@ -36,7 +36,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -46,7 +46,7 @@ use puw_core::{
 };
 
 use crate::device::{self, DeviceFix, DeviceStatus, Platform};
-use crate::download::{self, model_assets};
+use crate::download::{self, DownloadProgress, helper_assets, model_assets};
 use crate::image_cache::ImageCache;
 use crate::images;
 use crate::jobs::{Events, Job, JobSlot, LoadPurpose, ProgressEvent, with_ticker};
@@ -181,12 +181,32 @@ impl AppCore {
             report.as_ref(),
             lock(&self.settings).prefer_gpu,
             Platform::current(),
+            self.helper_present(),
         )
     }
 
+    /// Whether the graphics card helper is downloaded (always true where none is needed).
+    pub fn helper_present(&self) -> bool {
+        download::missing(&self.dirs.gpu, &helper_assets()).is_empty()
+    }
+
+    /// Downloads the graphics card helper into the data folder, then drops the engine so the
+    /// models load again with the graphics card when next needed. A job: refused with
+    /// [`AppError::Busy`] while another one runs.
+    pub fn download_helper(
+        &self,
+        on: impl Fn(DownloadProgress) + Sync,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let _job = self.jobs.start()?;
+        download::download(&self.dirs.gpu, &helper_assets(), &on, cancel)?;
+        self.drop_engine();
+        Ok(())
+    }
+
     /// Applies a fix from the "why?" dialog: the models load again when next needed, with the
-    /// processor or the graphics card as chosen. [`DeviceFix::DownloadHelper`] does nothing yet
-    /// (it is never offered before the helper download exists). Refused with
+    /// processor or the graphics card as chosen. [`DeviceFix::DownloadHelper`] does nothing
+    /// here: the interface runs [`AppCore::download_helper`] for it. Refused with
     /// [`AppError::Busy`] while a job runs, so the models of a running job stay where the chip
     /// says they are.
     pub fn device_fix(&self, fix: DeviceFix) -> Result<()> {
@@ -213,18 +233,24 @@ impl AppCore {
         if let Some(e) = engine.as_ref() {
             return Ok(e.clone());
         }
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let opts = EngineOptions {
-            prefer_gpu: lock(&self.settings).prefer_gpu,
-            gpu_helper_dir: None,
-            intra_threads: Some(threads.saturating_sub(1).max(1)),
-            cache_dir: Some(self.dirs.cache.clone()),
-        };
+        let opts = self.engine_options();
         let paths = ModelPaths::from_dir(&self.dirs.models)
             .map_err(|e| AppError::MissingModels(e.to_string()))?;
         let e = Arc::new(Engine::new(&paths, opts)?);
         *engine = Some(e.clone());
         Ok(e)
+    }
+
+    /// How the engine is created: the graphics card is tried only when chosen and, on Windows,
+    /// only with the helper downloaded, which is loaded from the data folder.
+    fn engine_options(&self) -> EngineOptions {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        EngineOptions {
+            prefer_gpu: lock(&self.settings).prefer_gpu && self.helper_present(),
+            gpu_helper_dir: Some(self.dirs.gpu.clone()),
+            intra_threads: Some(threads.saturating_sub(1).max(1)),
+            cache_dir: Some(self.dirs.cache.clone()),
+        }
     }
 
     /// Asks the running job, if any, to stop.
@@ -238,8 +264,8 @@ impl AppCore {
         self.jobs.cancel_ticket(ticket);
     }
 
-    /// Deletes the downloaded models, the saved watermarks and the model cache (the settings
-    /// stay) and leaves empty folders behind. The loaded models are dropped too. Fails with
+    /// Deletes the downloaded models, the graphics card helper, the saved watermarks and the
+    /// model cache (the settings stay) and leaves empty folders behind. The loaded models are dropped too. Fails with
     /// [`AppError::Busy`] while a job runs, and no job can start until it is done.
     pub fn remove_downloaded_data(&self) -> Result<()> {
         let _job = self.jobs.start()?;
@@ -567,5 +593,78 @@ mod tests {
         assert!(!model.exists());
         assert!(core.dirs.models.is_dir() && core.dirs.watermarks.is_dir());
         assert!(core.dirs.settings.is_file());
+    }
+
+    #[test]
+    fn engine_tries_the_graphics_card_only_with_the_helper() {
+        let t = tempfile::tempdir().unwrap();
+        let core = AppCore::new(DataDirs::at(t.path())).unwrap();
+        assert!(core.dirs.gpu.is_dir());
+        assert!(core.settings().prefer_gpu);
+        let opts = core.engine_options();
+        assert_eq!(
+            opts.gpu_helper_dir.as_deref(),
+            Some(core.dirs.gpu.as_path())
+        );
+        // No helper: DirectML is never tried on Windows. Elsewhere there is no helper to need.
+        assert_eq!(opts.prefer_gpu, !cfg!(windows));
+        assert_eq!(core.helper_present(), !cfg!(windows));
+
+        // With the helper in place (a stand-in of the right size and its checksum note).
+        for a in crate::download::helper_assets() {
+            let f = std::fs::File::create(core.dirs.gpu.join(a.name)).unwrap();
+            f.set_len(a.bytes).unwrap();
+            std::fs::write(core.dirs.gpu.join(format!("{}.sha256", a.name)), a.sha256).unwrap();
+        }
+        assert!(core.helper_present());
+        assert!(core.engine_options().prefer_gpu);
+
+        // The processor chosen: never the graphics card.
+        core.set_settings(Settings {
+            prefer_gpu: false,
+            ..core.settings()
+        })
+        .unwrap();
+        assert!(!core.engine_options().prefer_gpu);
+    }
+
+    #[test]
+    fn download_helper_drops_the_engine_and_waits_for_jobs() {
+        let t = tempfile::tempdir().unwrap();
+        let core = AppCore::new(DataDirs::at(t.path())).unwrap();
+        for a in &crate::download::model_assets() {
+            std::fs::write(core.dirs.models.join(a.name), b"x").unwrap();
+        }
+        // Present already (or nothing to download off Windows): no request is made.
+        for a in crate::download::helper_assets() {
+            let f = std::fs::File::create(core.dirs.gpu.join(a.name)).unwrap();
+            f.set_len(a.bytes).unwrap();
+            std::fs::write(core.dirs.gpu.join(format!("{}.sha256", a.name)), a.sha256).unwrap();
+        }
+        let first = core.engine().unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        core.download_helper(|_| {}, &cancel).unwrap();
+        assert!(!Arc::ptr_eq(&first, &core.engine().unwrap()));
+
+        let second = core.engine().unwrap();
+        {
+            let _job = core.jobs.start().unwrap();
+            assert!(matches!(
+                core.download_helper(|_| {}, &cancel),
+                Err(AppError::Busy)
+            ));
+        }
+        assert!(Arc::ptr_eq(&second, &core.engine().unwrap()));
+    }
+
+    #[test]
+    fn remove_downloaded_data_removes_the_helper() {
+        let t = tempfile::tempdir().unwrap();
+        let core = AppCore::new(DataDirs::at(t.path())).unwrap();
+        let helper = core.dirs.gpu.join("DirectML.dll");
+        std::fs::write(&helper, b"x").unwrap();
+        core.remove_downloaded_data().unwrap();
+        assert!(!helper.exists());
+        assert!(core.dirs.gpu.is_dir());
     }
 }

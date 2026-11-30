@@ -5,6 +5,7 @@ import type { BoardState, FindReport, PhotoInfo } from '../lib/types';
 vi.mock('../lib/api', () => ({
   appStatus: vi.fn(),
   downloadModels: vi.fn(),
+  downloadSize: vi.fn(async () => 690),
   cancelJob: vi.fn(),
   addPaths: vi.fn(),
   removePhoto: vi.fn(),

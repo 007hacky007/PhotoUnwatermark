@@ -3,8 +3,9 @@
   // (Macs) or "Using processor (slower) - why?". Before any model is loaded it shows nothing,
   // except in Settings ("Not started yet").
   import { onMount } from 'svelte';
-  import { appStatus, deviceFix, deviceStatus } from '../api';
+  import { appStatus, deviceFix, deviceStatus, downloadHelper } from '../api';
   import { copy } from '../copy';
+  import { stopJob } from '../jobs.svelte';
   import type { DeviceFix, DeviceStatus, UserError } from '../types';
   import WhyDialog from './WhyDialog.svelte';
 
@@ -25,6 +26,10 @@
   let open = $state(false);
   let working = $state(false);
   let error: string | null = $state(null);
+  /** The graphics card helper download, while it runs: bytes done and in all. */
+  let helper: { done: number; total: number } | null = $state(null);
+  /** Its call, so Cancel names exactly its ticket. */
+  let helperCall: Promise<void> | null = null;
   /** Counts requests, so an answer that arrives after a newer request is dropped. */
   let asked = 0;
 
@@ -63,16 +68,31 @@
     if (!working) open = false;
   }
 
+  /** The helper fix downloads it (with a progress bar); the others go to `deviceFix`. */
+  async function apply(chosen: DeviceFix) {
+    if (typeof chosen !== 'object') return deviceFix(chosen);
+    helper = { done: 0, total: chosen.downloadHelper.bytes };
+    helperCall = downloadHelper((p) => (helper = { done: p.doneBytes, total: p.totalBytes }));
+    await helperCall;
+  }
+
+  async function stopHelper() {
+    // The download itself reports how it ended.
+    if (helperCall !== null) await stopJob(helperCall);
+  }
+
   async function fix(chosen: DeviceFix) {
     working = true;
     error = null;
     try {
-      await deviceFix(chosen);
+      await apply(chosen);
     } catch (e) {
       error = (e as Partial<UserError> | null)?.message || copy.device.fixFailed;
       return;
     } finally {
       working = false;
+      helper = null;
+      helperCall = null;
     }
     open = false;
     await load();
@@ -101,7 +121,7 @@
     </button>
   {/if}
   {#if open}
-    <WhyDialog {status} platform={known} onFix={fix} onClose={close} {working} {error} />
+    <WhyDialog {status} platform={known} onFix={fix} onClose={close} {working} {error} {helper} onStopHelper={stopHelper} />
   {/if}
 {/if}
 

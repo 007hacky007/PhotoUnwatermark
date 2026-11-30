@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { downloadModels } from '../lib/api';
+  import { onMount } from 'svelte';
+  import { downloadModels, downloadSize } from '../lib/api';
   import { stopJob } from '../lib/jobs.svelte';
   import Waiting from '../lib/components/Waiting.svelte';
-  import { copy, DOWNLOAD_MEGABYTES } from '../lib/copy';
+  import { copy } from '../lib/copy';
   import type { DownloadProgress, UserError } from '../lib/types';
   import type { Wizard } from '../lib/wizard.svelte';
 
@@ -13,20 +14,37 @@
   /** The running download's call, so Pause names exactly its ticket. */
   let call: Promise<void> | null = null;
   let doneBytes = $state(0);
+  /** Bytes of the whole download, as the download reports it. */
+  let totalBytes = $state(0);
+  /** The whole download in megabytes, from the app (the helper makes it larger on Windows). */
+  let size: number | null = $state(null);
   let error: string | null = $state(null);
   /** Seconds the rest should take at the speed so far; null until that speed is known. */
   let secondsLeft: number | null = $state(null);
   /** Where the speed is measured from: the first report of this download (resumed bytes count as there already). */
   let since: { at: number; bytes: number } | null = null;
 
-  const total = DOWNLOAD_MEGABYTES;
+  /** Megabytes in "120 MB of 690 MB": the app's figure, else the reported total rounded the same way. */
+  const total = $derived(size ?? Math.round(totalBytes / 10_000_000) * 10);
   const megabytes = $derived(Math.min(total, Math.floor(doneBytes / 1_000_000)));
+
+  onMount(() => {
+    Promise.resolve()
+      .then(() => downloadSize())
+      .then((mb) => {
+        if (typeof mb === 'number' && mb > 0) size = mb;
+      })
+      .catch(() => {
+        // The sentence then leaves the size out.
+      });
+  });
   /** The speed is trusted after this long and this much. */
   const MEASURE_MS = 2000;
   const MEASURE_BYTES = 1_000_000;
 
   function onProgress(p: DownloadProgress) {
     doneBytes = p.doneBytes;
+    totalBytes = p.totalBytes;
     const now = Date.now();
     if (since === null) {
       since = { at: now, bytes: p.doneBytes };
@@ -78,19 +96,19 @@
   {#if downloading}
     <Waiting
       sentence={copy.welcome.downloading}
-      fraction={doneBytes / (total * 1_000_000)}
-      detail={copy.welcome.progressLeft(megabytes, secondsLeft === null ? null : copy.remove.timeLeft(secondsLeft))}
+      fraction={totalBytes > 0 ? doneBytes / totalBytes : 0}
+      detail={copy.welcome.progressLeft(megabytes, total, secondsLeft === null ? null : copy.remove.timeLeft(secondsLeft))}
       onCancel={pause}
       cancelLabel={copy.welcome.pause}
     />
   {:else}
     <h1>{copy.appName}</h1>
     <p>{copy.welcome.intro}</p>
-    <p>{copy.welcome.needsDownload}</p>
+    <p>{copy.welcome.needsDownload(size)}</p>
     {#if error !== null}
       <p class="error" role="alert">{error}</p>
     {:else if doneBytes > 0}
-      <p>{copy.welcome.pausedAt(megabytes)}</p>
+      <p>{copy.welcome.pausedAt(megabytes, total)}</p>
     {/if}
     <button type="button" class="primary" onclick={start}>
       {error !== null ? copy.welcome.tryAgain : doneBytes > 0 ? copy.welcome.resume : copy.welcome.download}

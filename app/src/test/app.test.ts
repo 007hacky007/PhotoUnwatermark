@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('../lib/api', () => ({
   appStatus: vi.fn(() => new Promise(() => {})),
   downloadModels: vi.fn(),
+  downloadSize: vi.fn(async () => 690),
   cancelJob: vi.fn(),
   listPhotos: vi.fn(async () => []),
   onDragDrop: vi.fn(async () => () => {}),

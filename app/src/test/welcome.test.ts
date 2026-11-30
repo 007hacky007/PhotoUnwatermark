@@ -5,6 +5,7 @@ import type { DownloadProgress, UserError } from '../lib/types';
 vi.mock('../lib/api', () => ({
   appStatus: vi.fn(),
   downloadModels: vi.fn(),
+  downloadSize: vi.fn(),
   cancelJob: vi.fn(),
   listPhotos: vi.fn(async () => []),
   onDragDrop: vi.fn(async () => () => {}),
@@ -20,6 +21,7 @@ import { assertPlainText } from './plainText';
 const downloadModels = vi.mocked(api.downloadModels);
 const cancelJob = vi.mocked(api.cancelJob);
 const appStatus = vi.mocked(api.appStatus);
+const downloadSize = vi.mocked(api.downloadSize);
 
 const progress = (doneBytes: number): DownloadProgress => ({ doneBytes, totalBytes: 690_000_000, file: 'a.onnx' });
 const userError: UserError = { message: 'The connection was lost.', details: 'raw text' };
@@ -41,6 +43,7 @@ function openDownload() {
 
 async function start() {
   appStatus.mockResolvedValue({ modelsReady: false, missingBytes: 690_000_000, platform: 'macos', version: '1' });
+  downloadSize.mockResolvedValue(690);
   const wizard = createWizard();
   const view = render(App, { wizard });
   await screen.findByRole('button', { name: copy.welcome.download });
@@ -56,9 +59,23 @@ describe('Welcome', () => {
 
   it('showsSizeAndPrivacy', async () => {
     await start();
-    expect(screen.getByText(copy.welcome.needsDownload)).toBeTruthy();
-    expect(copy.welcome.needsDownload).toContain('about 690 MB');
-    expect(copy.welcome.needsDownload).toContain('Your photos never leave this computer.');
+    const sentence = await screen.findByText(copy.welcome.needsDownload(690));
+    expect(sentence.textContent).toContain('about 690 MB');
+    expect(sentence.textContent).toContain('Your photos never leave this computer.');
+  });
+
+  it('welcomeShowsServerSize', async () => {
+    appStatus.mockResolvedValue({ modelsReady: false, missingBytes: 708_000_000, platform: 'windows', version: '1' });
+    downloadSize.mockResolvedValue(710);
+    const dl = openDownload();
+    const { container } = render(App, { wizard: createWizard() });
+    const sentence = await screen.findByText(copy.welcome.needsDownload(710));
+    expect(sentence.textContent).toContain('about 710 MB');
+    expect(container.textContent).not.toContain('690');
+    await fireEvent.click(screen.getByRole('button', { name: copy.welcome.download }));
+    dl.emit({ doneBytes: 355_000_000, totalBytes: 708_256_951, file: 'lama.onnx' });
+    expect(await screen.findByText('355 MB of 710 MB')).toBeTruthy();
+    assertPlainText(container);
   });
 
   it('goesStraightToAddPhotosWhenModelsAreReady', async () => {

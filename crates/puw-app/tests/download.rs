@@ -2,8 +2,10 @@
 
 use puw_app::DataDirs;
 use puw_app::download::{
-    Asset, DownloadError, DownloadProgress, download, download_with_backoff, download_with_options,
-    missing, model_assets_at, remove_downloaded_data,
+    Asset, DownloadError, DownloadProgress, download, download_all_with_backoff,
+    download_megabytes, download_with_backoff, download_with_options, first_launch_assets,
+    helper_assets, helper_assets_at, missing, model_assets, model_assets_at, pair_assets,
+    remove_downloaded_data,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -669,6 +671,126 @@ fn remove_downloaded_data_keeps_settings() {
     assert_eq!(std::fs::read_to_string(&dirs.settings).unwrap(), "{}");
     // Nothing there is fine too.
     remove_downloaded_data(&dirs).unwrap();
+}
+
+#[test]
+fn helper_goes_to_gpu_folder() {
+    let model = data(4000, 1);
+    let helper = data(3000, 2);
+    let s = Server::start(vec![
+        ("m.onnx", model.clone()),
+        ("DirectML.dll", helper.clone()),
+    ]);
+    let t = tempfile::tempdir().unwrap();
+    let dirs = DataDirs::at(&t.path().join("data"));
+    let items = pair_assets(
+        &dirs,
+        vec![asset(&s, "m.onnx", &model)],
+        vec![asset(&s, "DirectML.dll", &helper)],
+    );
+    assert_eq!(items[0].0, dirs.models);
+    assert_eq!(items[1].0, dirs.gpu);
+    let seen = Mutex::new(Vec::new());
+    let on = |p: DownloadProgress| seen.lock().unwrap().push(p);
+    download_all_with_backoff(&items, &on, &AtomicBool::new(false), &[]).unwrap();
+    assert_eq!(
+        std::fs::read(dirs.gpu.join("DirectML.dll")).unwrap(),
+        helper
+    );
+    assert_eq!(
+        std::fs::read_to_string(dirs.gpu.join("DirectML.dll.sha256"))
+            .unwrap()
+            .trim(),
+        items[1].1.sha256
+    );
+    assert_eq!(std::fs::read(dirs.models.join("m.onnx")).unwrap(), model);
+    assert!(!dirs.models.join("DirectML.dll").exists());
+    // One progress across both folders.
+    let last = seen.lock().unwrap().last().cloned().unwrap();
+    assert_eq!((last.done_bytes, last.total_bytes), (7000, 7000));
+}
+
+#[test]
+fn helper_assets_have_the_release_values() {
+    let list = helper_assets_at("http://h/p/");
+    if cfg!(windows) {
+        let got: Vec<_> = list
+            .iter()
+            .map(|a| (a.name, a.url.as_str(), a.bytes, a.sha256))
+            .collect();
+        assert_eq!(
+            got,
+            [(
+                "DirectML.dll",
+                "http://h/p/DirectML.dll",
+                18_527_776,
+                "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1"
+            )]
+        );
+        assert_eq!(
+            helper_assets()[0].url,
+            "https://github.com/007hacky007/PhotoUnwatermark/releases/download/gpu-helper-v1/DirectML.dll"
+        );
+    } else {
+        assert!(list.is_empty());
+        assert!(helper_assets().is_empty());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn first_launch_includes_helper_on_windows() {
+    let dirs = DataDirs::at(Path::new("C:\\data"));
+    let items = first_launch_assets(&dirs);
+    assert_eq!(items.len(), 4);
+    let (dir, helper) = &items[3];
+    assert_eq!(dir, &dirs.gpu);
+    assert_eq!(helper.name, "DirectML.dll");
+    assert!(items[..3].iter().all(|(d, _)| d == &dirs.models));
+    let assets: Vec<Asset> = items.into_iter().map(|(_, a)| a).collect();
+    assert_eq!(download_megabytes(&assets), 710);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn first_launch_includes_helper_on_windows() {
+    let dirs = DataDirs::at(Path::new("/data"));
+    let items = first_launch_assets(&dirs);
+    let names: Vec<_> = items.iter().map(|(_, a)| a.name).collect();
+    assert_eq!(names, ["segmenter.onnx", "lama.onnx", "face.onnx"]);
+    assert!(items.iter().all(|(d, _)| d == &dirs.models));
+    let assets: Vec<Asset> = items.into_iter().map(|(_, a)| a).collect();
+    // The welcome text on Macs: "about 690 MB".
+    assert_eq!(download_megabytes(&assets), 690);
+}
+
+#[test]
+fn download_megabytes_rounds_to_ten() {
+    let a = |bytes: u64| Asset {
+        name: "a",
+        url: String::new(),
+        sha256: "",
+        bytes,
+    };
+    assert_eq!(download_megabytes(&[]), 0);
+    assert_eq!(download_megabytes(&[a(4_999_999)]), 0);
+    assert_eq!(download_megabytes(&[a(5_000_000)]), 10);
+    assert_eq!(download_megabytes(&[a(689_729_175)]), 690);
+    assert_eq!(download_megabytes(&[a(689_729_175), a(18_527_776)]), 710);
+    assert_eq!(download_megabytes(&model_assets()), 690);
+}
+
+#[test]
+fn remove_downloaded_data_removes_helper() {
+    let t = tempfile::tempdir().unwrap();
+    let dirs = DataDirs::at(&t.path().join("data"));
+    dirs.ensure().unwrap();
+    assert!(dirs.gpu.is_dir());
+    std::fs::write(dirs.gpu.join("DirectML.dll"), "d").unwrap();
+    std::fs::write(&dirs.settings, "{}").unwrap();
+    remove_downloaded_data(&dirs).unwrap();
+    assert!(!dirs.gpu.exists());
+    assert!(dirs.settings.is_file());
 }
 
 const SHORT: Duration = Duration::from_millis(300);
