@@ -1,0 +1,92 @@
+name: ORT for Windows
+
+# Builds ONNX Runtime 1.31.0 from source with DirectML and the static MSVC runtime, so the exe
+# needs no Visual C++ DLLs. The build is cached; callers restore the same key.
+# Bump the -v1 suffix of the cache key whenever a build flag changes.
+on:
+  workflow_dispatch:
+  workflow_call:
+    outputs:
+      lib-path:
+        description: ORT_LIB_PATH for ort-sys (ORT_LIB_PROFILE=Release), relative to the workspace
+        value: ${{ jobs.ort.outputs.lib-path }}
+  push:
+    paths:
+      - .github/workflows/ort-windows.yml
+      - scripts/build-ort.ps1
+
+jobs:
+  ort:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    outputs:
+      lib-path: ${{ steps.out.outputs.lib-path }}
+    env:
+      PUW_MODELS_DIR: ${{ github.workspace }}/models
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Restore the ORT build
+        id: ort-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ort-build
+          key: ort-1.31.0-win-x64-mt-dml-v1
+      - name: Build ONNX Runtime
+        if: steps.ort-cache.outputs.cache-hit != 'true'
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          scripts/build-ort.ps1 -OutDir "$env:GITHUB_WORKSPACE\ort-build"
+          "build time: $($sw.Elapsed)"
+      - name: Save the ORT build
+        if: steps.ort-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ort-build
+          key: ort-1.31.0-win-x64-mt-dml-v1
+      - name: Output
+        id: out
+        run: |
+          "lib-path=ort-build/Release" >> $env:GITHUB_OUTPUT
+
+      # The link check.
+      - name: Cache models
+        id: models-cache
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: models-v2-${{ runner.os }}
+      - name: Fetch models
+        if: steps.models-cache.outputs.cache-hit != 'true'
+        run: scripts/fetch-models.ps1
+      - name: Build device_report against the self-built ORT
+        env:
+          ORT_LIB_PATH: ${{ github.workspace }}/ort-build/Release
+          ORT_LIB_PROFILE: Release
+          RUSTFLAGS: -C target-feature=+crt-static -C link-arg=/DELAYLOAD:DirectML.dll -C link-arg=delayimp.lib
+        run: cargo build --release -p puw-core --example device_report
+      - name: Check the imports
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object FullName -like '*Hostx64\x64*' | Select-Object -First 1
+          $exe = 'target\release\examples\device_report.exe'
+          "exe size: $((Get-Item $exe).Length) bytes"
+          $out = & $dumpbin.FullName /nologo /dependents $exe | Out-String
+          $out
+          $bad = @()
+          foreach ($p in 'VCRUNTIME', 'MSVCP', 'onnxruntime.dll') {
+            if ($out -match $p) { $bad += $p }
+          }
+          $normal, $delayed = $out -split 'delay load dependencies', 2
+          if ($normal -match 'DirectML\.dll') { $bad += 'DirectML.dll as a normal import' }
+          if ($delayed -notmatch 'DirectML\.dll') { $bad += 'DirectML.dll not delay-loaded' }
+          if ($bad) { throw "unwanted imports: $($bad -join ', ')" }
+      - name: Run the exe alone on the CPU
+        run: |
+          New-Item -ItemType Directory alone | Out-Null
+          Copy-Item target\release\examples\device_report.exe alone\
+          alone\device_report.exe --cpu
+          if ($LASTEXITCODE -ne 0) { throw "device_report exited with $LASTEXITCODE" }
