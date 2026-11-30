@@ -65,7 +65,7 @@ fn main() {
             (None, "none") => true,
             // Resolved to System32, or not found at all; never the exe's folder.
             (None, "system") => true,
-            (Some(path), "system") => path.parent().is_some_and(|p| in_system32(p)),
+            (Some(path), "system") => path.parent().is_some_and(in_system32),
             (Some(path), dir) if dir != "none" => {
                 let want = std::path::absolute(dir).unwrap_or_else(|_| dir.into());
                 path.parent().is_some_and(|p| {
