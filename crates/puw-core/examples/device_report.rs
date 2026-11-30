@@ -1,8 +1,9 @@
 //! Prints where each model runs and checks one segmenter pass.
 //!
-//! `cargo run --release --example device_report -- [--cpu] [--helper <dir>] [--expect-dml <dir|none>] [<models dir>]`
+//! `cargo run --release --example device_report -- [--cpu] [--helper <dir>] [--expect-dml <dir|none|system>] [<models dir>]`
 //! `--expect-dml` loads the segmenter only and exits 1 unless the loaded DirectML.dll is in that
-//! folder (`none`: not loaded).
+//! folder (`none`: not loaded; `system`: load
+//! `DirectML.dll` by bare name first, and it must come from System32 or not load at all).
 //! The models dir defaults to `PUW_MODELS_DIR`.
 
 use std::path::PathBuf;
@@ -27,7 +28,7 @@ fn main() {
     }
     let Some(models) = models else {
         eprintln!(
-            "usage: device_report [--cpu] [--helper <dir>] [--expect-dml <dir|none>] <models dir>"
+            "usage: device_report [--cpu] [--helper <dir>] [--expect-dml <dir|none|system>] <models dir>"
         );
         std::process::exit(2);
     };
@@ -48,12 +49,25 @@ fn main() {
     )
     .unwrap_or_else(|e| fail(e));
     if let Some(expect) = expect_dml {
-        engine
-            .load(ModelKind::Segmenter)
-            .unwrap_or_else(|e| fail(e));
+        if expect == "system" {
+            // What the delay-load helper does on the first DirectML call: a load by bare name.
+            probe_bare_load("DirectML.dll");
+        } else {
+            engine
+                .load(ModelKind::Segmenter)
+                .unwrap_or_else(|e| fail(e));
+        }
         let loaded = loaded_directml();
+        if !planted_modules_from_system32() {
+            std::process::exit(1);
+        }
         let ok = match (&loaded, expect.as_str()) {
             (None, "none") => true,
+            // Resolved to System32, or not found at all; never the exe's folder.
+            (None, "system") => true,
+            (Some(path), "system") => path
+                .parent()
+                .is_some_and(|p| Some(p.to_path_buf()) == system32()),
             (Some(path), dir) if dir != "none" => {
                 let want = std::path::absolute(dir).unwrap_or_else(|_| dir.into());
                 path.parent().is_some_and(|p| {
@@ -93,27 +107,95 @@ fn fail(err: puw_core::Error) -> ! {
     std::process::exit(1);
 }
 
-/// Prints which DirectML.dll the process has loaded, if any, and returns its path.
 #[cfg(windows)]
-fn loaded_directml() -> Option<PathBuf> {
-    use std::ffi::c_void;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
-        fn GetModuleFileNameW(module: *mut c_void, buf: *mut u16, len: u32) -> u32;
-    }
-    let name: Vec<u16> = "DirectML.dll".encode_utf16().chain(Some(0)).collect();
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetModuleHandleW(name: *const u16) -> *mut std::ffi::c_void;
+    fn GetModuleFileNameW(module: *mut std::ffi::c_void, buf: *mut u16, len: u32) -> u32;
+    fn LoadLibraryExW(
+        file: *const u16,
+        reserved: *mut std::ffi::c_void,
+        flags: u32,
+    ) -> *mut std::ffi::c_void;
+}
+
+#[cfg(windows)]
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// The path of the module `name` if the process has it loaded.
+#[cfg(windows)]
+fn module_path(name: &str) -> Option<PathBuf> {
     // SAFETY: NUL-terminated name; the buffer length matches the buffer.
-    let module = unsafe { GetModuleHandleW(name.as_ptr()) };
+    let module = unsafe { GetModuleHandleW(wide(name).as_ptr()) };
     if module.is_null() {
-        println!("DirectML.dll: not loaded");
         return None;
     }
     let mut buf = [0u16; 1024];
     let len = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) };
-    let path = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
-    println!("DirectML.dll: loaded from {}", path.display());
-    Some(path)
+    Some(PathBuf::from(String::from_utf16_lossy(
+        &buf[..len as usize],
+    )))
+}
+
+#[cfg(windows)]
+fn system32() -> Option<PathBuf> {
+    std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32"))
+}
+
+/// Loads `name` by bare name with default flags, as the delay-load helper does.
+#[cfg(windows)]
+fn probe_bare_load(name: &str) {
+    // SAFETY: NUL-terminated name; the handle is kept for the process lifetime.
+    let module = unsafe { LoadLibraryExW(wide(name).as_ptr(), std::ptr::null_mut(), 0) };
+    if module.is_null() {
+        println!(
+            "{name}: bare load failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+/// Plants named like system DLLs the exe may import must not be the ones loaded.
+#[cfg(windows)]
+fn planted_modules_from_system32() -> bool {
+    let mut ok = true;
+    for name in ["version.dll", "dbghelp.dll"] {
+        let Some(path) = module_path(name) else {
+            println!("{name}: not loaded");
+            continue;
+        };
+        println!("{name}: loaded from {}", path.display());
+        if path.parent().map(|p| p.to_path_buf()) != system32() {
+            eprintln!("{name} did not come from System32");
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// Prints which DirectML.dll the process has loaded, if any, and returns its path.
+#[cfg(windows)]
+fn loaded_directml() -> Option<PathBuf> {
+    match module_path("DirectML.dll") {
+        None => println!("DirectML.dll: not loaded"),
+        Some(path) => println!("DirectML.dll: loaded from {}", path.display()),
+    }
+    module_path("DirectML.dll")
+}
+
+#[cfg(not(windows))]
+fn probe_bare_load(_name: &str) {}
+
+#[cfg(not(windows))]
+fn planted_modules_from_system32() -> bool {
+    true
+}
+
+#[cfg(not(windows))]
+fn system32() -> Option<PathBuf> {
+    None
 }
 
 #[cfg(not(windows))]

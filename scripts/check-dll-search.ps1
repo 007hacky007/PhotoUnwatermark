@@ -34,6 +34,11 @@ New-Item -ItemType Directory -Force $app, $helper | Out-Null
 Copy-Item $exe $app
 Get-ChildItem (Split-Path $exe) -Filter *.dll | Copy-Item -Destination $app
 Copy-Item "$env:SystemRoot\System32\version.dll" (Join-Path $app 'DirectML.dll')
+# Plants named like system DLLs the exe may import: garbage files, so a load from here fails
+# the exe's start.
+foreach ($n in 'version.dll', 'dbghelp.dll') {
+    Set-Content (Join-Path $app $n) 'not a dll'
+}
 
 $zip = Join-Path $work 'directml.zip'
 Invoke-WebRequest 'https://www.nuget.org/api/v2/package/Microsoft.AI.DirectML/1.15.4' -OutFile $zip
@@ -44,6 +49,9 @@ $run = Join-Path $app 'device_report.exe'
 Push-Location $app
 $out = & $run --cpu --expect-dml none $models 2>&1 | Out-String
 Check ($LASTEXITCODE -eq 0 -and $out -match 'DirectML\.dll: not loaded') 'planted DirectML.dll is ignored'
+$out
+$out = & $run --expect-dml system $models 2>&1 | Out-String
+Check ($LASTEXITCODE -eq 0 -and $out -notmatch 'planted') 'a bare-name DirectML.dll load skips the plant'
 $out
 $out = & $run --helper $helper --expect-dml $helper $models 2>&1 | Out-String
 Check ($LASTEXITCODE -eq 0) 'the helper DirectML.dll is the one loaded'
