@@ -52,7 +52,10 @@ pub const BATCH_SAMPLE_CAP: usize = 24;
 /// Memory for the photos of one batch layer, which are held as 2-byte luma while the median
 /// is taken: the sample is cut to fit (16 photos at 36 MP). A size whose
 /// [`MIN_BATCH_PHOTOS`] photos would not fit gets no batch layer. [`build_set_layers`] peaks at
-/// about this plus 0.4 GB at 36 MP (measured 1.53 GB for 40 and for 200 photos of 7360x4912).
+/// this plus what the layer work needs, which depends on the photos: measured 1.53 GB for 40 and
+/// for 200 photos of 7360x4912, 2.40 GB for 40 photos of another synthetic 36 MP set. The crops
+/// the thin lines are judged on add at most 256 MB (see `thin::window`): measured +0.07 to
+/// +0.36 GB.
 pub const BATCH_LUMA_BUDGET: u64 = 1_200_000_000;
 /// Most photos [`representative_sample`] picks.
 pub const REPRESENTATIVE_CAP: usize = 3;
@@ -103,6 +106,9 @@ pub struct SetLayers {
     /// at each pixel. A mark blended over scenes that differ shows the scenes through it; a
     /// piece of scene that stays put does not change (see [`PRIOR_VARIES`]).
     spread: BTreeMap<(u32, u32), Vec<f32>>,
+    /// Per size whose layer has thin lines (outline lettering): those lines, and the scene
+    /// beside them, which the first guess leaves out (see [`crate::thin`]).
+    thin: BTreeMap<(u32, u32), (Mask, Mask)>,
 }
 
 impl SetLayers {
@@ -114,6 +120,12 @@ impl SetLayers {
     /// The batch layer for photos of upright size `w` x `h`, if their group has one.
     pub fn get(&self, w: u32, h: u32) -> Option<&Mask> {
         self.layers.get(&(w, h))
+    }
+
+    /// The layer's thin lines for photos of upright size `w` x `h` and the scene beside them
+    /// (see [`SetLayers`]), if their layer has thin lines.
+    pub fn thin_lines(&self, w: u32, h: u32) -> Option<(&Mask, &Mask)> {
+        self.thin.get(&(w, h)).map(|(l, b)| (l, b))
     }
 
     /// The set's edges of the mark for photos of upright size `w` x `h` (see [`SetLayers`]), if
@@ -256,6 +268,7 @@ pub fn build_set_layers(paths: &[PathBuf], progress: &Progress) -> Result<SetLay
     units.add(paths.len() * HEADER_UNITS);
 
     let (mut layers, mut edges, mut spread) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    let mut thin = BTreeMap::new();
     for ((w, h), sample) in samples {
         let mut lumas = PackedLumas::new(w, h);
         let (rw, rh) = template::ref_dims(w, h);
@@ -288,12 +301,28 @@ pub fn build_set_layers(paths: &[PathBuf], progress: &Progress) -> Result<SetLay
         units.check()?;
         if lumas.len() >= MIN_BATCH_PHOTOS {
             let mag = median_gradient_packed(&lumas);
+            // What the thin lines are judged on is cut out now, so the photos can go before the
+            // layer is worked out (bounded by the thin module's own budget).
+            let win = mag
+                .as_ref()
+                .ok()
+                .and_then(|m| crate::thin::window(&lumas, m, BATCH_HIGH));
             drop(lumas);
             match mag {
                 Ok(mag) => {
                     let layer = batch_lines(&mag, BATCH_LOW, BATCH_HIGH)
                         .map(|l| filter_layer(&l))
                         .filter(|l| !is_empty(l));
+                    drop(mag);
+                    let found = layer
+                        .as_ref()
+                        .zip(win.as_ref())
+                        .and_then(|(l, win)| crate::thin::thin_lines(l, win, progress.cancel));
+                    drop(win);
+                    units.check()?;
+                    if let Some(found) = found {
+                        thin.insert((w, h), found);
+                    }
                     if let Some(layer) = layer {
                         layers.insert((w, h), layer);
                         if let Ok(e) = median_gradient_packed(&small) {
@@ -312,6 +341,7 @@ pub fn build_set_layers(paths: &[PathBuf], progress: &Progress) -> Result<SetLay
         layers,
         edges,
         spread,
+        thin,
     })
 }
 
@@ -1109,12 +1139,36 @@ pub fn keep_mark_parts(guess: &Mask, layer: Option<&Mask>) -> Mask {
     out
 }
 
+/// Share of the thin lines' pixels that the detector's guess, grown, must cover for the lines to
+/// be taken as the whole mark. Owner's outline-lettering set: 0.38-0.51 per photo; synthetic
+/// random set (scene edges that stay put, the mark moves): 0.00-0.20. See
+/// `docs/notes/thresholds.md`, "Thin lines".
+const LINES_SEEN: f64 = 0.3;
+
+/// Whether `guess` grown by `grow` covers at least [`LINES_SEEN`] of `lines` (same size).
+fn lines_seen(guess: &Mask, lines: &Mask, grow: u32) -> bool {
+    if guess.dimensions() != lines.dimensions() {
+        return false;
+    }
+    let reach = mask::dilate(guess, grow);
+    let (mut all, mut hit) = (0u64, 0u64);
+    for (p, r) in lines.as_raw().iter().zip(reach.as_raw()) {
+        if *p != 0 {
+            all += 1;
+            hit += (*r != 0) as u64;
+        }
+    }
+    all > 0 && hit as f64 >= LINES_SEEN * all as f64
+}
+
 /// Automatic first guess for one photo.
 ///
 /// [`guess_single`] with its specks dropped ([`keep_mark_parts`], which keeps only what is near
 /// the batch layer when the layer is the mark), then the face guard ([`detect_faces_near`]),
 /// the union with the batch layer of the photo's size from `layers` (if any) and growth by
-/// [`mask::grow_for`] with `opts.grow_frac`. The guard runs before growth ([`drop_eye_components`]) and after it
+/// [`mask::grow_for`] with `opts.grow_frac`. Where the layer has thin lines
+/// ([`SetLayers::thin_lines`]), only a narrow band around them stays of the scene beside them;
+/// they count as the whole mark when the grown guess covers 30 % of them. The guard runs before growth ([`drop_eye_components`]) and after it
 /// ([`guard`]), so growth never fills an eye, and the batch layer is the only thing it keeps
 /// in an eye.
 ///
@@ -1134,11 +1188,11 @@ pub fn guess_photo(
         mask: keep_mark_parts(&single.mask, layer),
         ..single
     };
+    let grow = mask::grow_for(w, h, opts.grow_frac);
     let near = match layer {
         Some(l) => mask::union(&single.mask, l),
         None => single.mask.clone(),
     };
-    let grow = mask::grow_for(w, h, opts.grow_frac);
     // The guard only clears pixels, so an empty mask needs no face detection.
     let faces = if is_empty(&near) {
         Vec::new()
@@ -1146,7 +1200,7 @@ pub fn guess_photo(
         detect_faces_near(engine, img, &near, grow)?
     };
     drop(near);
-    Ok(finish(single, &faces, layer, grow))
+    Ok(finish(single, &faces, layer, layers.thin_lines(w, h), grow))
 }
 
 /// Face guard, batch layer and growth applied to the detector's guess, in this order:
@@ -1154,19 +1208,45 @@ pub fn guess_photo(
 ///    ([`drop_eye_components`]);
 /// 2. the batch layer is added;
 /// 3. the mask grows by `grow`;
-/// 4. the eye circles are cleared again except the batch layer's own pixels ([`guard`]), so
+/// 4. with thin lines in the layer (`thin`: the lines and the scene beside them, see
+///    [`SetLayers::thin_lines`]) that the guess of step 1, grown, covers at least
+///    [`LINES_SEEN`] of, the lines are the whole mark: the scene beside them is cleared and
+///    every component that holds no layer pixel goes ([`on_layer_only`]). Scene edges that stay
+///    put under a moving mark may make thin lines too, and the detector does not see the mark
+///    on them, so then nothing changes;
+/// 5. the eye circles are cleared again except the batch layer's own pixels ([`guard`]), so
 ///    growth never fills an eye.
 ///
 /// `confidence` is the detector's when its guess survives step 1, 1.0 when only the batch
 /// layer contributed, and 0.0 when the mask is empty.
-fn finish(single: Guess, faces: &[Face], layer: Option<&Mask>, grow: u32) -> Guess {
+fn finish(
+    single: Guess,
+    faces: &[Face],
+    layer: Option<&Mask>,
+    thin: Option<(&Mask, &Mask)>,
+    grow: u32,
+) -> Guess {
     let kept = drop_eye_components(&single.mask, faces, layer);
     let from_single = !is_empty(&kept);
+    let beside = thin
+        .filter(|(lines, _)| lines_seen(&kept, lines, grow))
+        .map(|(_, beside)| beside);
     let combined = match layer {
         Some(l) => mask::union(&kept, l),
         None => kept,
     };
-    let mask = guard(&mask::dilate(&combined, grow), faces, layer);
+    let mut grown = mask::dilate(&combined, grow);
+    if let Some(b) = beside.filter(|b| b.dimensions() == grown.dimensions()) {
+        for (g, s) in grown.iter_mut().zip(b.as_raw()) {
+            if *s != 0 {
+                *g = 0;
+            }
+        }
+        if let Some(l) = layer.filter(|l| l.dimensions() == grown.dimensions()) {
+            grown = on_layer_only(&grown, l);
+        }
+    }
+    let mask = guard(&grown, faces, layer);
     let confidence = if is_empty(&mask) {
         0.0
     } else if from_single {
@@ -1175,6 +1255,27 @@ fn finish(single: Guess, faces: &[Face], layer: Option<&Mask>, grow: u32) -> Gue
         1.0
     };
     Guess { mask, confidence }
+}
+
+/// The components of `m` that hold at least one pixel of `layer` (same size). With thin lines
+/// in the layer, the layer has the whole mark, and a detector part away from it is scene.
+fn on_layer_only(m: &Mask, layer: &Mask) -> Mask {
+    let mut out = Mask::new(m.width(), m.height());
+    for c in mask::components(m) {
+        let (ox, oy) = (c.bbox.left() as u32, c.bbox.top() as u32);
+        let on = c
+            .mask
+            .enumerate_pixels()
+            .any(|(x, y, p)| p.0[0] != 0 && layer.get_pixel(ox + x, oy + y).0[0] != 0);
+        if on {
+            for (x, y, p) in c.mask.enumerate_pixels() {
+                if p.0[0] != 0 {
+                    out.put_pixel(ox + x, oy + y, *p);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Index of the photo to show first in the editor: the highest confidence among guesses with a
@@ -1261,6 +1362,15 @@ mod tests {
         for y in y0..y1 {
             for x in x0..x1 {
                 m.put_pixel(x, y, Luma([255]));
+            }
+        }
+    }
+
+    /// Clears the pixels of the rectangle `x0..x1` x `y0..y1`.
+    fn rect_clear(m: &mut Mask, x0: u32, y0: u32, x1: u32, y1: u32) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                m.put_pixel(x, y, Luma([0]));
             }
         }
     }
@@ -1485,6 +1595,7 @@ mod tests {
             },
             &faces,
             None,
+            None,
             24,
         );
         assert_eq!(in_eyes(&g.mask, &faces), [], "eye circles filled");
@@ -1496,6 +1607,86 @@ mod tests {
         );
         assert_eq!(g.mask.get_pixel(200, 380).0[0], 255, "far component lost");
         assert_eq!(g.confidence, 0.8);
+    }
+
+    /// A 200 x 100 set: thin lines along row 40 from x 10 to 90 (the layer), the scene beside
+    /// them in rows 30..50 except the line's own row, and a detector guess with a blob over the
+    /// lines and one far from them.
+    fn thin_case() -> (Mask, Mask, Mask, Mask) {
+        let mut layer = Mask::new(200, 100);
+        rect(&mut layer, 10, 40, 90, 41);
+        let lines = layer.clone();
+        let mut beside = Mask::new(200, 100);
+        rect(&mut beside, 0, 30, 100, 50);
+        for x in 0..100 {
+            beside.put_pixel(x, 40, Luma([0]));
+        }
+        let mut m = Mask::new(200, 100);
+        rect(&mut m, 20, 32, 80, 48);
+        rect(&mut m, 120, 20, 160, 60);
+        (layer, lines, beside, m)
+    }
+
+    fn thin_finish(m: &Mask, layer: &Mask, lines: &Mask, beside: &Mask) -> Guess {
+        finish(
+            Guess {
+                mask: m.clone(),
+                confidence: 0.8,
+            },
+            &[],
+            Some(layer),
+            Some((lines, beside)),
+            3,
+        )
+    }
+
+    #[test]
+    fn thin_lines_the_detector_sees_are_the_whole_mark() {
+        let (layer, lines, beside, m) = thin_case();
+        let g = thin_finish(&m, &layer, &lines, &beside);
+        assert_eq!(g.mask.get_pixel(50, 40).0[0], 255, "the line lost");
+        assert_eq!(
+            g.mask.get_pixel(50, 35).0[0],
+            0,
+            "scene beside the line kept"
+        );
+        assert_eq!(g.mask.get_pixel(140, 30).0[0], 0, "part off the layer kept");
+        assert_eq!(g.confidence, 0.8);
+    }
+
+    #[test]
+    fn thin_lines_the_detector_misses_change_nothing() {
+        let (layer, lines, beside, mut m) = thin_case();
+        // The guess covers 20 of the 80 line pixels (grown by 3): below LINES_SEEN.
+        rect_clear(&mut m, 20, 32, 80, 48);
+        rect(&mut m, 30, 44, 47, 48);
+        let g = thin_finish(&m, &layer, &lines, &beside);
+        let plain = finish(
+            Guess {
+                mask: m.clone(),
+                confidence: 0.8,
+            },
+            &[],
+            Some(&layer),
+            None,
+            3,
+        );
+        assert_eq!(g.mask, plain.mask);
+        assert_eq!(g.mask.get_pixel(140, 30).0[0], 255);
+    }
+
+    #[test]
+    fn lines_seen_cuts_at_the_share() {
+        let mut lines = Mask::new(100, 10);
+        rect(&mut lines, 0, 5, 100, 6);
+        let mut guess = Mask::new(100, 10);
+        rect(&mut guess, 0, 5, 27, 6);
+        // Grown by 1: 28 of 100 line pixels.
+        assert!(!lines_seen(&guess, &lines, 1));
+        rect(&mut guess, 0, 5, 29, 6);
+        assert!(lines_seen(&guess, &lines, 1), "30 of 100");
+        assert!(!lines_seen(&guess, &Mask::new(100, 10), 1), "no lines");
+        assert!(!lines_seen(&guess, &Mask::new(50, 10), 1), "other size");
     }
 
     #[test]
@@ -1516,6 +1707,7 @@ mod tests {
             },
             &faces,
             Some(&layer),
+            None,
             24,
         );
         assert_eq!(
@@ -1544,6 +1736,7 @@ mod tests {
             },
             &[face_at(b)],
             Some(&layer),
+            None,
             7,
         );
         assert_eq!(g.confidence, 1.0);
@@ -1554,6 +1747,7 @@ mod tests {
                 confidence: 0.8,
             },
             &[face_at(b)],
+            None,
             None,
             7,
         );

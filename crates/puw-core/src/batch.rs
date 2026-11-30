@@ -41,7 +41,7 @@ thread_local! {
     pub(crate) static MAX_RESERVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-type MagImage = ImageBuffer<Luma<f32>, Vec<f32>>;
+pub(crate) type MagImage = ImageBuffer<Luma<f32>, Vec<f32>>;
 
 /// Per-pixel magnitude of the median (over images) Sobel gradient.
 ///
@@ -65,14 +65,15 @@ pub fn median_gradient(images: &[&RgbImage]) -> Result<MagImage> {
     }))
 }
 
-/// Lumas of the photos of one batch layer, kept at 2 bytes per pixel in one block (a single
-/// allocation, so its memory goes back to the system as a whole when dropped): ITU-R 601 luma
-/// x 256, rounded. That is at most 1/512 off per pixel and at most 1/64 in a Sobel derivative,
+/// Lumas of the photos of one batch layer, kept at 2 bytes per pixel, one allocation per photo
+/// (reserved up front, see [`Self::reserve_photos`]): ITU-R 601 luma x 256, rounded. That is at most 1/512 off per pixel and at most 1/64 in a Sobel derivative,
 /// far below the thresholds ([`BATCH_LOW`] is 40).
 pub(crate) struct PackedLumas {
     w: u32,
     h: u32,
-    data: Vec<u16>,
+    /// One luma block per photo; the first `len` are filled, the rest reserved and empty.
+    slots: Vec<Vec<u16>>,
+    len: usize,
 }
 
 impl PackedLumas {
@@ -82,7 +83,8 @@ impl PackedLumas {
         PackedLumas {
             w,
             h,
-            data: Vec::new(),
+            slots: Vec::new(),
+            len: 0,
         }
     }
 
@@ -90,15 +92,23 @@ impl PackedLumas {
     /// checked that `n` photos fit the memory budget. [`Error::Image`] on overflow or when the
     /// allocation fails.
     pub(crate) fn reserve_photos(&mut self, n: usize) -> Result<()> {
-        let total = (self.w as usize)
+        let px = (self.w as usize)
             .checked_mul(self.h as usize)
-            .and_then(|px| px.checked_mul(n))
             .ok_or_else(|| Error::Image("batch layer too large".into()))?;
-        self.data
-            .try_reserve_exact(total)
-            .map_err(|_| Error::Image("batch layer: out of memory".into()))?;
+        let total = px
+            .checked_mul(n)
+            .ok_or_else(|| Error::Image("batch layer too large".into()))?;
+        let oom = |_| Error::Image("batch layer: out of memory".into());
+        self.slots.try_reserve_exact(n).map_err(oom)?;
+        for _ in 0..n {
+            let mut slot = Vec::new();
+            slot.try_reserve_exact(px).map_err(oom)?;
+            self.slots.push(slot);
+        }
         #[cfg(test)]
         MAX_RESERVED.with(|m| m.set(m.get().max(total)));
+        #[cfg(not(test))]
+        let _ = total;
         Ok(())
     }
 
@@ -107,19 +117,59 @@ impl PackedLumas {
         if img.dimensions() != (self.w, self.h) {
             return Err(Error::SizeMismatch);
         }
-        self.data
-            .extend(img.as_raw().as_chunks::<3>().0.iter().map(|p| {
-                let l1000 = p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114;
-                // l1000 / 1000 * 256, rounded; at most 65280.
-                ((l1000 * 32 + 62) / 125) as u16
-            }));
+        if self.len == self.slots.len() {
+            self.slots.push(Vec::new());
+        }
+        let slot = &mut self.slots[self.len];
+        slot.extend(img.as_raw().as_chunks::<3>().0.iter().map(|p| {
+            let l1000 = p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114;
+            // l1000 / 1000 * 256, rounded; at most 65280.
+            ((l1000 * 32 + 62) / 125) as u16
+        }));
+        self.len += 1;
         Ok(())
+    }
+
+    /// Width and height of every photo held.
+    pub(crate) fn dimensions(&self) -> (u32, u32) {
+        (self.w, self.h)
+    }
+
+    /// Luma (0..=255) of photo `k` at pixel `(x, y)`, which must be inside.
+    pub(crate) fn luma(&self, k: usize, x: usize, y: usize) -> f32 {
+        f32::from(self.slots[k][y * self.w as usize + x]) / 256.0
+    }
+
+    /// The `cw` x `ch` crop at `(x0, y0)` (inside the photos) of the photos at `photos` (each
+    /// below [`Self::len`]), in that order. [`Error::Image`] when the memory is not there.
+    pub(crate) fn crop(
+        &self,
+        photos: &[usize],
+        x0: u32,
+        y0: u32,
+        cw: u32,
+        ch: u32,
+    ) -> Result<PackedLumas> {
+        debug_assert!(
+            x0 + cw <= self.w && y0 + ch <= self.h,
+            "crop inside the photos"
+        );
+        let mut out = PackedLumas::new(cw, ch);
+        out.reserve_photos(photos.len())?;
+        let (wu, x0u, cwu) = (self.w as usize, x0 as usize, cw as usize);
+        for (slot, &k) in out.slots.iter_mut().zip(photos) {
+            let src = &self.slots[k];
+            for y in y0 as usize..(y0 + ch) as usize {
+                slot.extend_from_slice(&src[y * wu + x0u..y * wu + x0u + cwu]);
+            }
+        }
+        out.len = photos.len();
+        Ok(out)
     }
 
     /// Number of photos held.
     pub(crate) fn len(&self) -> usize {
-        let px = (self.w as usize).saturating_mul(self.h as usize);
-        self.data.len().checked_div(px).unwrap_or(0)
+        self.len
     }
 }
 
@@ -131,8 +181,8 @@ impl PackedLumas {
         (0..px)
             .map(|i| {
                 let (mut lo, mut hi) = (u16::MAX, 0u16);
-                for k in 0..n {
-                    let v = self.data[k * px + i];
+                for slot in &self.slots[..n] {
+                    let v = slot[i];
                     lo = lo.min(v);
                     hi = hi.max(v);
                 }
@@ -153,9 +203,8 @@ pub(crate) fn median_gradient_packed(lumas: &PackedLumas) -> Result<MagImage> {
         return Err(Error::Image("no images for the batch layer".into()));
     }
     let wu = lumas.w as usize;
-    let px = wu * lumas.h as usize;
     Ok(median_core(n, lumas.w, lumas.h, |k, y, dst| {
-        let row = &lumas.data[k * px + y * wu..k * px + (y + 1) * wu];
+        let row = &lumas.slots[k][y * wu..(y + 1) * wu];
         for (d, &v) in dst.iter_mut().zip(row) {
             *d = f32::from(v) / 256.0;
         }
@@ -304,14 +353,14 @@ fn median(v: &mut [f32]) -> f32 {
 
 /// Turn a median-gradient magnitude into a mask of the fixed mark, or `None` when there is no
 /// pixel above `high` or the result covers more than 10 % of the image.
-pub fn batch_lines(mag: &MagImage, low: f32, high: f32) -> Option<Mask> {
+/// Region of interest of [`batch_lines`]: the bounding box of the pixels of `mag` above
+/// `high`, padded by `ROI_PAD` and clamped, as inclusive `[x0, y0, x1, y1]`. `None` when no
+/// pixel is above `high`. Every pixel of the lines [`batch_lines`] finds lies in it, grown by 3.
+pub(crate) fn strong_box(mag: &MagImage, high: f32) -> Option<[u32; 4]> {
     let (w, h) = mag.dimensions();
-    let data = mag.as_raw();
     let wu = w as usize;
-
-    // Region of interest: bbox of the strong pixels, padded and clamped.
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
-    for (i, &v) in data.iter().enumerate() {
+    for (i, &v) in mag.as_raw().iter().enumerate() {
         if v > high {
             let (x, y) = ((i % wu) as u32, (i / wu) as u32);
             x0 = x0.min(x);
@@ -325,6 +374,15 @@ pub fn batch_lines(mag: &MagImage, low: f32, high: f32) -> Option<Mask> {
     }
     let (x0, y0) = (x0.saturating_sub(ROI_PAD), y0.saturating_sub(ROI_PAD));
     let (x1, y1) = ((x1 + ROI_PAD).min(w - 1), (y1 + ROI_PAD).min(h - 1));
+    Some([x0, y0, x1, y1])
+}
+
+pub fn batch_lines(mag: &MagImage, low: f32, high: f32) -> Option<Mask> {
+    let (w, h) = mag.dimensions();
+    let data = mag.as_raw();
+    let wu = w as usize;
+
+    let [x0, y0, x1, y1] = strong_box(mag, high)?;
     let (rw, rh) = ((x1 - x0 + 1) as usize, (y1 - y0 + 1) as usize);
 
     // Magnitude inside the ROI (everything outside is 0 and cannot contribute).
@@ -545,6 +603,23 @@ fn dilate_cross(a: &[bool], w: usize, h: usize) -> Vec<bool> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn crop_keeps_the_photos_and_the_area() {
+        let mut lumas = PackedLumas::new(3, 2);
+        lumas.reserve_photos(3).unwrap();
+        for v in [10u8, 20, 30] {
+            let img = RgbImage::from_fn(3, 2, |x, y| {
+                let c = v + (x + 3 * y) as u8;
+                image::Rgb([c, c, c])
+            });
+            lumas.push(&img).unwrap();
+        }
+        let c = lumas.crop(&[0, 2], 1, 1, 2, 1).unwrap();
+        assert_eq!((c.len(), c.dimensions()), (2, (2, 1)));
+        assert!((c.luma(0, 0, 0) - 14.0).abs() < 0.01);
+        assert!((c.luma(1, 1, 0) - 35.0).abs() < 0.01);
+    }
+
     fn noise(w: u32, h: u32, seed: u64) -> RgbImage {
         let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         RgbImage::from_fn(w, h, |_, _| {
@@ -582,7 +657,7 @@ mod tests {
         white
             .push(&RgbImage::from_pixel(1, 1, image::Rgb([255, 255, 255])))
             .expect("push");
-        assert_eq!(white.data, [65280]);
+        assert_eq!(white.slots[0], [65280]);
         assert!(matches!(
             packed.push(&noise(3, 3, 9)),
             Err(Error::SizeMismatch)
@@ -593,7 +668,7 @@ mod tests {
     #[test]
     fn packed_lumas_reserves_nothing_for_a_claimed_size() {
         let p = PackedLumas::new(65535, 65535);
-        assert_eq!(p.data.capacity(), 0);
+        assert!(p.slots.is_empty());
         assert_eq!(p.len(), 0);
     }
 

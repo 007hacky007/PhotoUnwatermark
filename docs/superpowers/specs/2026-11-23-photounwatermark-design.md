@@ -191,6 +191,14 @@ progress. Loaded models stay in memory for the rest of the session.
   regions removed by a 7x7 opening first), and add them. Discard this layer if it covers > 10 % of the image
   (static scene, not a watermark).
 - Grow the result by ~0.4 % of the long side.
+- Thin-line marks (amended 2026-11-30, owner report: cleaning outline lettering repainted the letters' insides and
+  lost the photo's fine detail there): parts of the median layer whose lines are thin lines rather than the edges of
+  a filled shape (the photos' brightness across a line rises and falls back within ~0.1 % of the long side, instead
+  of stepping) are thin lines. When the segmenter's guess covers at least 30 % of them, they are the whole mark: the
+  guess keeps only a narrow band (~0.1 % of the long side) around them, leaves out the scene beside them and the
+  letter insides they enclose, and drops segmenter parts that hold no layer pixel. Layer pieces that are not thin
+  lines on their own (each connected piece is judged) keep what they enclose and their surroundings. Otherwise the guess is as before. Finding (step 3) is
+  unchanged.
 - Because this guess can hit eyes, jewellery and document text, it is only ever a starting point shown to the user.
   The builder should make it conservative: remove components that overlap detected faces/eyes unless the set-level
   median layer supports them, or at least never pre-fill eye regions (face detection model choice left to the

@@ -10,6 +10,7 @@ pub mod mask;
 pub mod ncc;
 pub mod pipeline;
 pub mod template;
+mod thin;
 pub mod tiles;
 
 pub use detect::{Guess, GuessOptions};

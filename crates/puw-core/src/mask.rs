@@ -82,6 +82,82 @@ pub fn dilate(m: &Mask, radius: u32) -> Mask {
     GrayImage::from_raw(w, h, out).expect("buffer size matches dimensions")
 }
 
+/// Square-kernel erosion (kernel side `2r+1`): a pixel stays set when every pixel within `r`
+/// that lies inside the image is set (the image border does not erode). 0/255 result.
+pub fn erode(m: &Mask, radius: u32) -> Mask {
+    invert(&dilate(&invert(m), radius))
+}
+
+/// Square-kernel closing: [`dilate`] then [`erode`] by `radius`, which bridges gaps up to about
+/// `2 * radius` wide. As the border does not erode, a set pixel within `radius` of the border
+/// also fills the strip between it and the border. 0/255 result.
+pub fn close(m: &Mask, radius: u32) -> Mask {
+    erode(&dilate(m, radius), radius)
+}
+
+/// 255 where `m` is 0 and 0 elsewhere.
+pub fn invert(m: &Mask) -> Mask {
+    let mut out = m.clone();
+    out.pixels_mut()
+        .for_each(|p| p.0[0] = if p.0[0] == 0 { 255 } else { 0 });
+    out
+}
+
+/// `m` with its holes set: every unset pixel that no 4-connected path of unset pixels joins
+/// to the image border. 0/255 result.
+pub fn fill_holes(m: &Mask) -> Mask {
+    let (w, h) = m.dimensions();
+    if w == 0 || h == 0 {
+        return m.clone();
+    }
+    let (wu, hu) = (w as usize, h as usize);
+    assert!(
+        wu.checked_mul(hu).is_some_and(|n| n <= u32::MAX as usize),
+        "fill_holes: mask too large"
+    );
+    let src = m.as_raw();
+    // 0 = unset and not reached yet, 1 = set, 2 = unset and reached from the border.
+    let mut state: Vec<u8> = src.iter().map(|&v| (v != 0) as u8).collect();
+    // u32 indexes: masks are at most u32::MAX pixels (image dimensions are u32 and photos far
+    // smaller), and the stack holds at most one entry per pixel.
+    let mut stack: Vec<u32> = Vec::new();
+    let seed = |i: usize, state: &mut Vec<u8>, stack: &mut Vec<u32>| {
+        if state[i] == 0 {
+            state[i] = 2;
+            stack.push(i as u32);
+        }
+    };
+    for x in 0..wu {
+        seed(x, &mut state, &mut stack);
+        seed((hu - 1) * wu + x, &mut state, &mut stack);
+    }
+    for y in 0..hu {
+        seed(y * wu, &mut state, &mut stack);
+        seed(y * wu + wu - 1, &mut state, &mut stack);
+    }
+    while let Some(i) = stack.pop() {
+        let i = i as usize;
+        let (x, y) = (i % wu, i / wu);
+        if x > 0 {
+            seed(i - 1, &mut state, &mut stack);
+        }
+        if x + 1 < wu {
+            seed(i + 1, &mut state, &mut stack);
+        }
+        if y > 0 {
+            seed(i - wu, &mut state, &mut stack);
+        }
+        if y + 1 < hu {
+            seed(i + wu, &mut state, &mut stack);
+        }
+    }
+    let out = state
+        .iter()
+        .map(|&s| if s == 2 { 0 } else { 255 })
+        .collect();
+    GrayImage::from_raw(w, h, out).expect("buffer size matches dimensions")
+}
+
 /// Copy of `m` with every non-zero pixel set to 255.
 pub fn binarize(m: &Mask) -> Mask {
     let mut out = m.clone();
@@ -299,6 +375,48 @@ pub fn group_near(comps: &[Component], near: f32) -> Vec<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fill_holes_sets_only_enclosed_pixels() {
+        let mut m = blank(9, 9);
+        fill(&mut m, 2, 2, 5, 5);
+        // A 3x3 hole, and a notch open to the outside along row 4.
+        for y in 3..6 {
+            for x in 3..6 {
+                m.put_pixel(x, y, Luma([0]));
+            }
+        }
+        let filled = fill_holes(&m);
+        assert!((3..6).all(|y| (3..6).all(|x| filled.get_pixel(x, y).0[0] == 255)));
+        assert_eq!(filled.get_pixel(0, 0).0[0], 0);
+        m.put_pixel(6, 4, Luma([0]));
+        let open = fill_holes(&m);
+        assert_eq!(
+            open.get_pixel(4, 4).0[0],
+            0,
+            "a hole joined to the border stays open"
+        );
+        assert_eq!(fill_holes(&blank(0, 3)).dimensions(), (0, 3));
+    }
+
+    #[test]
+    fn close_bridges_a_gap_and_keeps_the_rest() {
+        let mut m = blank(24, 9);
+        fill(&mut m, 5, 4, 6, 1);
+        fill(&mut m, 13, 4, 6, 1);
+        let c = close(&m, 2);
+        assert!(
+            (5..19).all(|x| c.get_pixel(x, 4).0[0] == 255),
+            "gap of 2 bridged"
+        );
+        assert_eq!(c.get_pixel(12, 2).0[0], 0);
+        assert_eq!(c.get_pixel(3, 4).0[0], 0);
+        assert_eq!(
+            erode(&m, 1).get_pixel(5, 3).0[0],
+            0,
+            "a 1 px line erodes away"
+        );
+    }
 
     #[test]
     fn binarize_any_nonzero() {

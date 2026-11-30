@@ -1413,3 +1413,80 @@ An uneven drawing (`!whole`) and an `Unsure` result of the `speaks` path at the 
 yellow check: the photo is cleaned without a look. So a parked two-mark set (one fixed mark, one
 that moves) can be cleaned with the moving mark left in the photo. The owner may ask for "?" in
 that case instead, which would stop Next until the photo is looked at.
+
+## Thin lines (`thin.rs`, owner report 2026-11-30)
+
+Owner's real set (8 photos, 24 MP, outline lettering): the first guess filled every letter and
+was grown, 6.8-7.4 % of the photo, so cleaning repainted the letters' insides. Measured with
+`puw-dev guess`, `puw-dev run --find-only` and a scratch prototype (numbers only, no photo
+content):
+
+| | before | after |
+|---|---|---|
+| first guess, share of the photo | 6.76-7.43 % | 2.38-2.44 % (all 8 photos) |
+| pixels changed by more than 8 levels, one cleaned photo at Best (prototype drawing) | 3.32 % | 1.11 % |
+| `match_photo` with the set's layer, other 7 photos (prototype drawing) | Found 0.461-0.563 | Found 0.510-0.562 |
+
+Matching is unchanged: a template built from the thin drawing scores about as well as one
+built from the filled drawing, also in the free search (both miss 4 of 7 photos there).
+
+### Line test, per layer pixel (`LINE_RATIO` 1.0, `LINE_WIDTH_FRAC` 0.1 %)
+
+Profile across the line (half length 0.4 % of the long side, direction from the photos' Sobel
+structure tensor over the 3x3 neighbourhood), on at most 8 photos. Thin when the median over the
+photos of `|end difference| / largest swing` is below 1.0 (about 0 for a line, 2 for a step) and
+the median profile, each photo's profile less the straight line between its ends, is at most
+max(3, 0.1 % of the long side) samples wide at half its peak. The width is taken on the median
+profile because per photo a busy scene widens it: on the owner's set over half of the per-photo
+profiles were wider than 6 samples, the median profiles mostly 1-3.
+
+### Share per bridged part (`LINE_SHARE` 0.6)
+
+Share of a part's judged layer pixels (at most 4000 per part) on thin lines:
+
+| set | shares |
+|---|---|
+| owner's set, letter parts | 0.79-0.98 |
+| owner's set, other parts (scene that stays put) | 0.33-0.46 |
+| synthetic solid text (white 0.25, dark 0.2, faint white 0.12; 8 photos) | 0.03-0.07 |
+| synthetic fixed set (outline 6 px wide at 1536) | 0.04 |
+| synthetic random set (scene edges that stay put) | 0.03-0.24 |
+
+So no synthetic set gets thin lines, and their first guesses are the same as before the change
+(solid sets recall 1.000 / 0.853 / 0.760 minimum, fixed 1.000, random 0.704, styles 0.002, as
+before).
+
+### When the lines are the whole mark (`LINES_SEEN` 0.3)
+
+Share of the thin lines that the detector's guess (after the face guard's first step, grown)
+covers, per photo: owner's set 0.38-0.51; synthetic random set, whose 1536x1024 layer is scene
+edges that stay put while the mark moves, 0.00-0.20 (measured with the first version of the
+line test). Below it the guess is the same as before.
+
+### Memory and time (`build_set_layers`, release build, macOS peak memory footprint)
+
+The judged photos are cut out around the strong lines before the full photos are dropped, at
+most 256 MB (fewer photos, at least 3, when the crops are larger), and the mask work runs on a
+crop around the layer. Same photos, before / after:
+
+| set | before | after |
+|---|---|---|
+| synthetic 36 MP, 40 photos (outline mark) | 2.40 GB, 15.7 s | 2.47 GB, 15.6 s |
+| synthetic 36 MP, 8 photos | 1.50 GB, 6.7 s | 1.86 GB, 6.7 s |
+| owner's set, 24 MP, 8 photos | 1.37 GB, 5.4 s | 1.58 GB, 6.0 s |
+
+Known leftover: a short faint line that the layer misses is not in the guess before or after, so
+it stays in the cleaned photo unless painted by hand. With the lines as the whole mark, a separate
+faint part of the mark that the layer misses is dropped from the guess too.
+
+Each connected piece of the layer is also judged on its own: a piece below `LINE_SHARE` that was
+bridged into a part of thin lines (a solid dot or logo next to outline lettering) is no line and
+keeps its fill.
+
+Parked (review, 2026-11-30): the normal from the 3x3 neighbourhood misses the outer ring of a
+line's layer (pixels 3 px from a 1 px line), which likely holds the owner's letter shares down to
+0.79 and the need for `LINE_SHARE` 0.6 (scene parts at 0.46); a 5x5 normal could raise the margin.
+The judged-pixel cap is per part (4000), not for the whole layer, so a layer of many parts is
+judged nearly pixel by pixel. The window is cut around every strong pixel, so scattered static
+scene edges give a full-frame crop and only 3 judged photos at 36 MP (this errs towards no thin
+lines).

@@ -121,6 +121,10 @@ enum Cmd {
         /// Working long side of the removal [default: 4096].
         #[arg(long)]
         work_side: Option<u32>,
+        /// Only look for the mark in the other photos, also with the set's batch layer
+        /// (`match_photo`); remove nothing.
+        #[arg(long)]
+        find_only: bool,
     },
 }
 
@@ -186,12 +190,14 @@ fn run_cli(cli: Cli) -> BoxResult<()> {
             mask,
             out,
             work_side,
+            find_only,
         } => run_folder(
             &engine()?,
             &photos,
             &mask,
             &out,
             work_side.or(Some(WORK_LONG_SIDE)),
+            find_only,
         ),
     }
 }
@@ -622,9 +628,14 @@ fn guess_report(
         );
         for ((w, h), l) in layers.iter() {
             println!(
-                "  batch layer {w}x{h}: coverage {:.2} %, {} components",
+                "  batch layer {w}x{h}: coverage {:.2} %, {} components{}",
                 100.0 * mask::coverage(l),
-                mask::components(l).len()
+                mask::components(l).len(),
+                if layers.thin_lines(w, h).is_some() {
+                    ", thin lines"
+                } else {
+                    ""
+                }
             );
         }
         let sample = if all {
@@ -1133,6 +1144,7 @@ fn run_folder(
     mask_path: &Path,
     out: &Path,
     work_side: Option<u32>,
+    find_only: bool,
 ) -> BoxResult<()> {
     let files = photo_files(dir)?;
     let first = files.first().ok_or("no photos in the folder")?;
@@ -1144,9 +1156,17 @@ fn run_folder(
     }
     let tmpl = build_template(&reference.rgb, &confirmed);
     println!("template: {} pieces", tmpl.pieces.len());
+    let layers = if find_only {
+        build_set_layers(&files, &Progress::none())?
+    } else {
+        SetLayers::none()
+    };
     let (mut done, mut skipped) = (0, 0);
     for (i, f) in files.iter().enumerate() {
         let (photo, m) = if i == 0 {
+            if find_only {
+                continue;
+            }
             (reference.clone(), confirmed.clone())
         } else {
             let photo = load(f)?;
@@ -1159,6 +1179,14 @@ fn run_folder(
                 r.confidence,
                 t.elapsed().as_secs_f64()
             );
+            if find_only {
+                let pm = match_photo(&tmpl, &photo.rgb, &layers);
+                println!(
+                    "; with the layer: {:?} {:.3} {:?}",
+                    pm.status, pm.confidence, pm.basis
+                );
+                continue;
+            }
             if r.status != MatchStatus::Found {
                 println!(", skipped: needs a look");
                 skipped += 1;
