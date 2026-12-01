@@ -1,0 +1,175 @@
+name: Release
+
+# A pushed v* tag builds the macOS DMG and the Windows portable exe, checks them and drafts a
+# GitHub release with both and their .sha256 files. A manual run only builds and uploads the
+# files as workflow artifacts: the draft comes from a tag push and nothing else.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and upload workflow artifacts only (a manual run never drafts a release)
+        type: boolean
+        default: true
+      tag:
+        description: Tag to check the versions against (default v<Cargo.toml version>)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the versions
+        id: check
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tag="$GITHUB_REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="v$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          fi
+          version="$(scripts/check-version.sh "$tag")"
+          echo "version $version (tag $tag)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  ort:
+    uses: ./.github/workflows/ort-windows.yml
+
+  windows:
+    needs: [version, ort]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - run: pnpm -C app install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Restore the ORT build
+        uses: actions/cache/restore@v4
+        with:
+          path: ort-build
+          key: ort-1.31.0-win-x64-mt-dml-v1
+          fail-on-cache-miss: true
+      # The link args (DirectML.dll delay-loaded, DependentLoadFlags 0x800) come from
+      # app/src-tauri/build.rs. The remaps keep the runner's user and work paths out of the
+      # crates' source paths in panic messages; later prefixes win when several match.
+      - name: Build the Windows app (no installer)
+        env:
+          ORT_LIB_PATH: ${{ github.workspace }}/${{ needs.ort.outputs.lib-path }}
+          ORT_LIB_PROFILE: Release
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$env:USERPROFILE=/home --remap-path-prefix=$cargoHome=/cargo --remap-path-prefix=$env:GITHUB_WORKSPACE=/src"
+          "RUSTFLAGS=$env:RUSTFLAGS"
+          pnpm -C app tauri build --no-bundle
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed with exit code $LASTEXITCODE" }
+      - name: Check the imports
+        run: scripts/check-imports.ps1 -Exe target\release\photounwatermark.exe -Standalone
+      # For the record only: the self-built ORT library carries its own upstream build paths.
+      - name: Count runner paths in the exe
+        run: |
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes('target\release\photounwatermark.exe'))
+          foreach ($p in $env:USERPROFILE, $env:GITHUB_WORKSPACE) {
+            "$p : $([regex]::Matches($text, [regex]::Escape($p)).Count)"
+          }
+      - name: Name the asset and write its checksum
+        run: |
+          $asset = "PhotoUnwatermark-$env:VERSION-windows-x64.exe"
+          New-Item -ItemType Directory -Force dist-release | Out-Null
+          Copy-Item target\release\photounwatermark.exe "dist-release\$asset"
+          $hash = (Get-FileHash "dist-release\$asset" -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$env:GITHUB_WORKSPACE\dist-release\$asset.sha256", "$hash  $asset`n")
+          Get-Content "dist-release\$asset.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: |
+            dist-release/*.exe
+            dist-release/*.sha256
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: Build the DMG
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: scripts/build-dmg.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: |
+            dist-release/*.dmg
+            dist-release/*.sha256
+          if-no-files-found: error
+
+  release:
+    needs: [version, windows, macos]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check the checksums
+        working-directory: dist
+        run: |
+          ls -l
+          sha256sum -c ./*.sha256
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dmg="PhotoUnwatermark-$VERSION-macos-arm64.dmg"
+          exe="PhotoUnwatermark-$VERSION-windows-x64.exe"
+          sed -e "s/{{version}}/$VERSION/g" -e "s/{{dmg}}/$dmg/g" -e "s/{{exe}}/$exe/g" \
+            docs/release-notes.md > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" --draft --verify-tag \
+            --title "PhotoUnwatermark $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
+            "dist/$dmg" "dist/$dmg.sha256" "dist/$exe" "dist/$exe.sha256"

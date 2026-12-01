@@ -11,6 +11,48 @@ source paths in panic messages do not carry the build machine's user name.
 The window background is `tools/dmg/background.html`, rendered by `tools/dmg/render.py`; the
 layout is `tools/dmg/settings.py` (see `tools/README.md`).
 
+## Windows exe
+
+Built by the `windows` job of `.github/workflows/release.yml`: `pnpm -C app tauri build
+--no-bundle` against the self-built ONNX Runtime (`ort-windows.yml`, cache key
+`ort-1.31.0-win-x64-mt-dml-v1`, `ORT_LIB_PATH=<workspace>/ort-build/Release`,
+`ORT_LIB_PROFILE=Release`) with `-C target-feature=+crt-static` and `--remap-path-prefix` for the
+runner's home, Cargo home and workspace. `scripts/check-imports.ps1 -Standalone` gates the exe:
+DependentLoadFlags 0x800, DirectML.dll only as a delay load import, no `VCRUNTIME`, `MSVCP` or
+`onnxruntime.dll` import. The job also prints how often the runner's home and workspace paths
+still occur in the exe; those left are the upstream build paths inside the ORT library, not
+from the app's crates. Output: `PhotoUnwatermark-<version>-windows-x64.exe` and its `.sha256`.
+
+## How to release
+
+`.github/workflows/release.yml` runs on a pushed `v*` tag and on request:
+
+- `version`: `scripts/check-version.sh v<version>` fails unless the tag without `v` equals
+  `[workspace.package] version` in `Cargo.toml` and `version` in `app/package.json`
+  (`bash scripts/test-check-version.sh` tests it, in the macOS `check` job of `ci.yml`).
+- `ort` (the `ort-windows.yml` workflow) and `windows`: the Windows exe, see above.
+- `macos`: `scripts/build-dmg.sh <version>` on `macos-latest`.
+- `release`: only on a pushed tag. Checks the four files with `sha256sum -c`, fills
+  `docs/release-notes.md` (`{{version}}`, `{{dmg}}`, `{{exe}}`) and runs `gh release create
+  v<version> --draft` with the DMG, the exe and both `.sha256` files.
+
+A manual run (`gh workflow run release.yml -f dry_run=true`, optionally `-f tag=v<version>`)
+builds both files and uploads them as the workflow artifacts `macos-dmg` and `windows-exe`; it
+never drafts a release, whatever `dry_run` says.
+
+Steps:
+
+1. Bump the version in `Cargo.toml` (`[workspace.package]`) and `app/package.json`, commit and
+   push to `master`.
+2. The commit is green on `ci.yml`. If GitHub never started a job ("not acquired by Runner"),
+   rerun it with `gh run rerun <id> --failed`.
+3. Optional: a dry run as above; download the artifacts (`gh run download <id>`) and check them
+   with `shasum -a 256 -c *.sha256`.
+4. Owner: `git tag v<version>` and `git push origin v<version>`.
+5. Wait for the release workflow; the draft appears under Releases.
+6. Owner: edit the "What is new" paragraph of the draft (and drop its HTML comment), then
+   publish.
+
 ## Release checks
 
 ### 0.1.0 local build (2026-12-01, macOS 27.2 on Apple silicon)

@@ -1,31 +1,20 @@
 # Checks the Windows DLL search lock-down on a release build of the device_report example:
-# the image carries DependentLoadFlags 0x800, DirectML.dll is delay-loaded, and a DirectML.dll
-# planted next to the exe is never loaded. Needs `cargo build --release -p puw-core --example
-# device_report` first and the model files in $env:PUW_MODELS_DIR.
+# the image carries DependentLoadFlags 0x800, DirectML.dll is delay-loaded (both by
+# check-imports.ps1), and a DirectML.dll planted next to the exe is never loaded. Needs
+# `cargo build --release -p puw-core --example device_report` first and the model files in
+# $env:PUW_MODELS_DIR.
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $PWD 'target\release\examples\device_report.exe'
 $models = $env:PUW_MODELS_DIR
 if (-not (Test-Path $exe)) { throw "missing $exe" }
-
-$vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-$dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object FullName -like '*Hostx64\x64*' | Select-Object -First 1).FullName
 
 $fail = $false
 function Check($ok, $what) {
     if ($ok) { "ok: $what" } else { "FAIL: $what"; $script:fail = $true }
 }
 
-$loadconfig = (& $dumpbin /loadconfig $exe) -join "`n"
-$loadconfig -split "`n" | Select-String 'Dependent' | ForEach-Object { $_.Line }
-Check ($loadconfig -match '(?im)^\s*0*800\s+Dependent Load Flag') 'DependentLoadFlags is 0x800'
-
-$deps = (& $dumpbin /dependents $exe) -join "`n"
-$parts = $deps -split '(?i)delay load dependencies'
-Check ($parts.Count -eq 2) 'the image has delay load dependencies'
-if ($parts.Count -eq 2) {
-    Check ($parts[0] -notmatch '(?i)DirectML\.dll') 'DirectML.dll is not a normal import'
-    Check ($parts[1] -match '(?i)DirectML\.dll') 'DirectML.dll is a delay load import'
-}
+& (Join-Path $PSScriptRoot 'check-imports.ps1') -Exe $exe
+Check ($LASTEXITCODE -eq 0) 'the imports (check-imports.ps1)'
 
 $work = Join-Path $env:RUNNER_TEMP 'planted'
 $app = Join-Path $work 'app'
