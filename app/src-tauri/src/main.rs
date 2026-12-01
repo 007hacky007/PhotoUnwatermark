@@ -3,6 +3,7 @@
 
 mod commands;
 mod protocol;
+mod webview2;
 mod window;
 
 use tauri::{Emitter, Manager, RunEvent};
@@ -77,6 +78,10 @@ fn fit_main_window(app: &tauri::App) {
 
 fn main() {
     puw_core::harden_dll_search();
+    #[cfg(windows)]
+    if !webview2::check_or_explain() {
+        return;
+    }
     // Read while the process still has one thread: later reads can fail on macOS and Linux.
     let startup_offset = time::UtcOffset::current_local_offset().ok();
     let builder = tauri::Builder::default()
