@@ -12,19 +12,25 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $Tag = 'v1.31.0'
+# github.com/microsoft/onnxruntime is gone (404), so the source comes from the pykeio mirror.
+# The commit must be the one Microsoft's own 1.31.0 wheels report (git-commit-id=402979a).
+$Repo = 'https://github.com/pykeio/onnxruntime.git'
+$Commit = '402979ac1bef89dcd55add41eaa7277c407599eb'
 $BuildArgs = @(
     '--config', 'Release', '--parallel', '--skip_tests', '--use_dml',
     '--enable_msvc_static_runtime', '--cmake_generator', 'Visual Studio 17 2022'
 )
 
-Write-Host "ORT tag: $Tag"
+Write-Host "ORT tag: $Tag ($Commit) from $Repo"
 Write-Host "build.bat flags: $($BuildArgs -join ' ') --build_dir <OutDir>"
 
 $OutDir = [System.IO.Path]::GetFullPath($OutDir)
 $src = Join-Path ([System.IO.Path]::GetTempPath()) 'onnxruntime-src'
 if (Test-Path $src) { Remove-Item $src -Recurse -Force }
-git clone --depth 1 --branch $Tag --recurse-submodules --shallow-submodules https://github.com/microsoft/onnxruntime.git $src
+git clone --depth 1 --branch $Tag --recurse-submodules --shallow-submodules $Repo $src
 if ($LASTEXITCODE -ne 0) { throw "git clone failed" }
+$head = git -C $src rev-parse HEAD
+if ($head -ne $Commit) { throw "$Tag is $head in the mirror, expected $Commit" }
 
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 Push-Location $src
