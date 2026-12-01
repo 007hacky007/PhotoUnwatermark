@@ -15,7 +15,7 @@ layout is `tools/dmg/settings.py` (see `tools/README.md`).
 
 Built by the `windows` job of `.github/workflows/release.yml`: `pnpm -C app tauri build
 --no-bundle` against the self-built ONNX Runtime (`ort-windows.yml`, cache key
-`ort-1.31.0-win-x64-mt-dml-v2`, `ORT_LIB_PATH=<workspace>/ort-build/Release`,
+`ort-1.31.0-win-x64-mt-dml-v3`, `ORT_LIB_PATH=<workspace>/ort-build/Release`,
 `ORT_LIB_PROFILE=Release`) with `-C target-feature=+crt-static` and `--remap-path-prefix` for the
 runner's home, Cargo home and workspace. `scripts/check-imports.ps1 -Standalone` gates the exe:
 DependentLoadFlags 0x800, DirectML.dll only as a delay load import, no `VCRUNTIME`, `MSVCP` or
