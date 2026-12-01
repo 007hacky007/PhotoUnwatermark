@@ -39,7 +39,7 @@ try {
 $root = Join-Path $OutDir 'Release'
 $before = (Get-ChildItem $OutDir -Recurse -File | Measure-Object Length -Sum).Sum
 Get-ChildItem $root -Recurse -File | Where-Object { $_.Extension -ne '.lib' } | Remove-Item -Force
-# The DirectML import library comes with a NuGet package; ort-sys links it by name.
+# Also drop empty (zero-length) .lib files.
 Get-ChildItem $root -Recurse -File -Filter *.lib | Where-Object { $_.Length -lt 1 } | Remove-Item -Force
 Get-ChildItem $OutDir -Directory -Recurse | Sort-Object { $_.FullName.Length } -Descending |
     Where-Object { -not (Get-ChildItem $_.FullName -Force) } | Remove-Item -Force

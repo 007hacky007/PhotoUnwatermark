@@ -68,24 +68,13 @@ jobs:
         env:
           ORT_LIB_PATH: ${{ github.workspace }}/ort-build/Release
           ORT_LIB_PROFILE: Release
-          RUSTFLAGS: -C target-feature=+crt-static -C link-arg=/DELAYLOAD:DirectML.dll -C link-arg=delayimp.lib
+          # The delay-load and DEPENDENTLOADFLAG link args come from crates/puw-core/build.rs.
+          RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release -p puw-core --example device_report
-      - name: Check the imports
-        run: |
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object FullName -like '*Hostx64\x64*' | Select-Object -First 1
-          $exe = 'target\release\examples\device_report.exe'
-          "exe size: $((Get-Item $exe).Length) bytes"
-          $out = & $dumpbin.FullName /nologo /dependents $exe | Out-String
-          $out
-          $bad = @()
-          foreach ($p in 'VCRUNTIME', 'MSVCP', 'onnxruntime.dll') {
-            if ($out -match $p) { $bad += $p }
-          }
-          $normal, $delayed = $out -split 'delay load dependencies', 2
-          if ($normal -match 'DirectML\.dll') { $bad += 'DirectML.dll as a normal import' }
-          if ($delayed -notmatch 'DirectML\.dll') { $bad += 'DirectML.dll not delay-loaded' }
-          if ($bad) { throw "unwanted imports: $($bad -join ', ')" }
+      - name: Check the imports (standalone)
+        run: scripts/check-imports.ps1 -Exe target\release\examples\device_report.exe -Standalone
+      - name: Check the DLL search lock-down
+        run: scripts/check-dll-search.ps1
       - name: Run the exe alone on the CPU
         run: |
           New-Item -ItemType Directory alone | Out-Null
