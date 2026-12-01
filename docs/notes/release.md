@@ -86,3 +86,20 @@ Pending, by the owner:
   down)", "4. Open Anyway". Expected: the app opens. Note any copy change here.
 - [ ] Look at the mounted window on a Retina screen: background sharp, nothing cut off at the
   bottom, icons on their slots, icon labels readable (also in dark mode).
+
+### Release workflow dry run (2026-12-01)
+
+`gh workflow run release.yml -f dry_run=true` on 8851bd6:
+https://github.com/007hacky007/PhotoUnwatermark/actions/runs/46596272945
+
+- `version`: green, `version 0.1.0 (tag v0.1.0)`.
+- `macos`: green. Artifact `macos-dmg` holds `PhotoUnwatermark-0.1.0-macos-arm64.dmg` and its
+  `.sha256` (`c39885c6...16b8544`); after `gh run download`, `shasum -a 256 -c` says OK and
+  `hdiutil verify` says VALID. The app binary is `arm64`; `strings` finds 616 lines with
+  `/Users/runner/`, all of them `/Users/runner/work/ort-artifacts/...` (the prebuilt ORT), none
+  from the app's crates or the Cargo registry.
+- `ort`: red at the ORT clone (`git clone` of github.com/microsoft/onnxruntime, which returns
+  404 since 2026-11-30), so `windows` was skipped. Pending upstream: once the ORT source is back,
+  rerun the dry run and check that `windows` passes `check-imports.ps1 -Standalone` and the
+  `windows-exe` artifact's `.sha256` matches the exe.
+- `release`: skipped (manual run), no release created.
