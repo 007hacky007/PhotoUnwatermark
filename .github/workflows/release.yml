@@ -57,7 +57,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           package_json_file: app/package.json
       - uses: actions/setup-node@v4
@@ -66,7 +66,9 @@ jobs:
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
       - run: pnpm -C app install --frozen-lockfile
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
       - name: Restore the ORT build
         uses: actions/cache/restore@v4
         with:
@@ -117,7 +119,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           package_json_file: app/package.json
       - uses: actions/setup-node@v4
@@ -125,11 +127,12 @@ jobs:
           node-version: lts/*
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           targets: aarch64-apple-darwin
       - name: Build the DMG
         env:
@@ -170,6 +173,10 @@ jobs:
           exe="PhotoUnwatermark-$VERSION-windows-x64.exe"
           sed -e "s/{{version}}/$VERSION/g" -e "s/{{dmg}}/$dmg/g" -e "s/{{exe}}/$exe/g" \
             docs/release-notes.md > "$RUNNER_TEMP/notes.md"
+          if grep -n '{{' "$RUNNER_TEMP/notes.md"; then
+            echo "unfilled placeholder in the release notes" >&2
+            exit 1
+          fi
           gh release create "v$VERSION" --draft --verify-tag \
             --title "PhotoUnwatermark $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
             "dist/$dmg" "dist/$dmg.sha256" "dist/$exe" "dist/$exe.sha256"
