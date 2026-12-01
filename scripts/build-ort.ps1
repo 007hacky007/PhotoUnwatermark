@@ -18,7 +18,7 @@ $Repo = 'https://github.com/pykeio/onnxruntime.git'
 $Commit = '402979ac1bef89dcd55add41eaa7277c407599eb'
 $BuildArgs = @(
     '--config', 'Release', '--parallel', '--skip_tests', '--use_dml',
-    '--enable_msvc_static_runtime', '--cmake_generator', 'Visual Studio 17 2022'
+    '--enable_msvc_static_runtime', '--cmake_generator', 'Visual Studio 18 2026'
 )
 
 Write-Host "ORT tag: $Tag ($Commit) from $Repo"

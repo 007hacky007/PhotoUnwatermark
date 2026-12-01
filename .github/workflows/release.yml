@@ -73,7 +73,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ort-build
-          key: ort-1.31.0-win-x64-mt-dml-v1
+          key: ort-1.31.0-win-x64-mt-dml-v2
           fail-on-cache-miss: true
       # The link args (DirectML.dll delay-loaded, DependentLoadFlags 0x800) come from
       # app/src-tauri/build.rs. The remaps keep the runner's user and work paths out of the
