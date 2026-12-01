@@ -241,7 +241,8 @@ fn with_throttle<T>(
 }
 
 /// Downloads the missing models and, on Windows, the graphics card helper (resuming partial
-/// files), reporting progress across all files.
+/// files), reporting progress across all files. Only the models can fail the call: without the
+/// helper the app runs on the processor and the device chip offers the helper.
 #[tauri::command]
 pub async fn download_models(
     shell: State<'_, Shell>,
@@ -249,12 +250,11 @@ pub async fn download_models(
     job: Option<u64>,
 ) -> Res<()> {
     let (_run, cancel) = DownloadRun::start(&shell, job)?;
-    let items = download::first_launch_assets(&shell.dirs);
+    let core = shell.core.clone();
     blocking(move || {
-        let result = with_throttle(&on_event, |report| {
-            download::download_all(&items, report, &cancel)
-        });
-        Ok(result?)
+        with_throttle(&on_event, |report| {
+            core.download_first_launch(report, &cancel)
+        })
     })
     .await
 }

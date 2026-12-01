@@ -3,9 +3,9 @@
 use puw_app::DataDirs;
 use puw_app::download::{
     Asset, DownloadError, DownloadProgress, download, download_all_with_backoff,
-    download_megabytes, download_with_backoff, download_with_options, first_launch_assets,
-    helper_assets, helper_assets_at, missing, model_assets, model_assets_at, pair_assets,
-    remove_downloaded_data,
+    download_first_launch_with_backoff, download_megabytes, download_with_backoff,
+    download_with_options, first_launch_assets, helper_assets, helper_assets_at, missing,
+    model_assets, model_assets_at, pair_assets, remove_downloaded_data,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -840,4 +840,82 @@ fn stalled_connection_is_retried_and_resumed() {
     assert_eq!(reqs.len(), 2);
     assert!(reqs[1].range.is_some());
     assert_eq!(std::fs::read(t.path().join("a.bin")).unwrap(), a);
+}
+
+#[test]
+fn helper_failure_does_not_fail_first_launch() {
+    let model = data(4000, 1);
+    let helper = data(3000, 2);
+    // The helper is not on the server (404), and a corrupt one fails its checksum.
+    let s = Server::start(vec![("m.onnx", model.clone()), ("bad.dll", data(3000, 9))]);
+    let t = tempfile::tempdir().unwrap();
+    let dirs = DataDirs::at(&t.path().join("data"));
+    let models = vec![asset(&s, "m.onnx", &model)];
+    let mut bad = asset(&s, "bad.dll", &helper);
+    bad.name = "bad.dll";
+    for helpers in [vec![asset(&s, "DirectML.dll", &helper)], vec![bad]] {
+        let seen = Mutex::new(Vec::new());
+        let on = |p: DownloadProgress| seen.lock().unwrap().push(p);
+        let got = download_first_launch_with_backoff(
+            &dirs,
+            &models,
+            &helpers,
+            &on,
+            &AtomicBool::new(false),
+            &[],
+        );
+        // The models are there: the app is ready, on the processor.
+        assert!(!got.unwrap());
+        assert!(missing(&dirs.models, &models).is_empty());
+        assert_eq!(missing(&dirs.gpu, &helpers).len(), 1);
+        // The bar ends full, at what was downloaded.
+        let seen = seen.lock().unwrap();
+        let last = seen.last().unwrap();
+        assert_eq!((last.done_bytes, last.total_bytes), (4000, 4000));
+        assert!(seen.iter().all(|p| p.done_bytes <= p.total_bytes));
+    }
+
+    // With the helper there it comes too, in one progress.
+    let s = Server::start(vec![
+        ("m.onnx", model.clone()),
+        ("DirectML.dll", helper.clone()),
+    ]);
+    let t = tempfile::tempdir().unwrap();
+    let dirs = DataDirs::at(&t.path().join("data"));
+    let models = vec![asset(&s, "m.onnx", &model)];
+    let helpers = vec![asset(&s, "DirectML.dll", &helper)];
+    let seen = Mutex::new(Vec::new());
+    let on = |p: DownloadProgress| seen.lock().unwrap().push(p);
+    let got = download_first_launch_with_backoff(
+        &dirs,
+        &models,
+        &helpers,
+        &on,
+        &AtomicBool::new(false),
+        &[],
+    );
+    assert!(got.unwrap());
+    assert!(missing(&dirs.gpu, &helpers).is_empty());
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().all(|p| p.total_bytes == 7000));
+    assert_eq!(seen.last().unwrap().done_bytes, 7000);
+}
+
+#[test]
+fn model_failure_still_fails_first_launch() {
+    let model = data(4000, 1);
+    let s = Server::start(vec![]);
+    let t = tempfile::tempdir().unwrap();
+    let dirs = DataDirs::at(&t.path().join("data"));
+    let models = vec![asset(&s, "m.onnx", &model)];
+    let err = download_first_launch_with_backoff(
+        &dirs,
+        &models,
+        &[],
+        &no_progress,
+        &AtomicBool::new(false),
+        &[],
+    )
+    .unwrap_err();
+    assert!(matches!(err, DownloadError::Network(_)), "{err:?}");
 }

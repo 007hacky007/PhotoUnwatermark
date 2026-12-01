@@ -256,6 +256,63 @@ pub fn download_all_with_backoff(
     download_all_with_options(items, on_progress, cancel, backoff, READ_TIMEOUT)
 }
 
+/// The first-launch download: the models, then the graphics card helper (see
+/// [`first_launch_assets`]), with one progress across both. The models are what the app needs:
+/// their failure fails the call. The helper is best effort: when it fails (other than by
+/// `cancel`) the call still succeeds, the progress ends full at the models' size and the
+/// processor is used until the helper is downloaded from the device chip. Returns whether the
+/// helper is there (true when none is needed).
+pub fn download_first_launch(
+    dirs: &DataDirs,
+    models: &[Asset],
+    helper: &[Asset],
+    on_progress: &(dyn Fn(DownloadProgress) + Sync),
+    cancel: &AtomicBool,
+) -> std::result::Result<bool, DownloadError> {
+    download_first_launch_with_backoff(dirs, models, helper, on_progress, cancel, &BACKOFF)
+}
+
+/// [`download_first_launch`] with explicit waits between attempts.
+pub fn download_first_launch_with_backoff(
+    dirs: &DataDirs,
+    models: &[Asset],
+    helper: &[Asset],
+    on_progress: &(dyn Fn(DownloadProgress) + Sync),
+    cancel: &AtomicBool,
+    backoff: &[Duration],
+) -> std::result::Result<bool, DownloadError> {
+    let model_bytes: u64 = models.iter().map(|a| a.bytes).sum();
+    let total_bytes = model_bytes + helper.iter().map(|a| a.bytes).sum::<u64>();
+    let items = pair_assets(dirs, models.to_vec(), vec![]);
+    let on_models = |p: DownloadProgress| on_progress(DownloadProgress { total_bytes, ..p });
+    download_all_with_backoff(&items, &on_models, cancel, backoff)?;
+    if helper.is_empty() {
+        return Ok(true);
+    }
+
+    let items = pair_assets(dirs, vec![], helper.to_vec());
+    let on_helper = |p: DownloadProgress| {
+        on_progress(DownloadProgress {
+            done_bytes: model_bytes + p.done_bytes,
+            total_bytes,
+            file: p.file,
+        })
+    };
+    match download_all_with_backoff(&items, &on_helper, cancel, backoff) {
+        Ok(()) => Ok(true),
+        Err(DownloadError::Cancelled) => Err(DownloadError::Cancelled),
+        Err(_) => {
+            // Done with what the app needs: the bar ends full at what was downloaded.
+            on_progress(DownloadProgress {
+                done_bytes: model_bytes,
+                total_bytes: model_bytes,
+                file: models.last().map_or("", |a| a.name).to_string(),
+            });
+            Ok(false)
+        }
+    }
+}
+
 fn download_all_with_options(
     items: &[(PathBuf, Asset)],
     on_progress: &(dyn Fn(DownloadProgress) + Sync),

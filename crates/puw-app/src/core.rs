@@ -204,6 +204,26 @@ impl AppCore {
         Ok(())
     }
 
+    /// The first-launch download: the models (their failure fails the call) and, on Windows,
+    /// the graphics card helper as best effort (see [`download::download_first_launch`]). Then
+    /// the engine is dropped, so the models load again with whatever is there now. Not a job:
+    /// the welcome screen runs it before any other.
+    pub fn download_first_launch(
+        &self,
+        on: impl Fn(DownloadProgress) + Sync,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        download::download_first_launch(
+            &self.dirs,
+            &model_assets(),
+            &helper_assets(),
+            &on,
+            cancel,
+        )?;
+        self.drop_engine();
+        Ok(())
+    }
+
     /// Applies a fix from the "why?" dialog: the models load again when next needed, with the
     /// processor or the graphics card as chosen. [`DeviceFix::DownloadHelper`] does nothing
     /// here: the interface runs [`AppCore::download_helper`] for it. Refused with
@@ -666,5 +686,24 @@ mod tests {
         core.remove_downloaded_data().unwrap();
         assert!(!helper.exists());
         assert!(core.dirs.gpu.is_dir());
+    }
+
+    #[test]
+    fn first_launch_download_drops_the_engine() {
+        let t = tempfile::tempdir().unwrap();
+        let core = AppCore::new(DataDirs::at(t.path())).unwrap();
+        // Everything present already (stand-ins of the right size with their notes): no request.
+        let items = download::first_launch_assets(&core.dirs);
+        for (dir, a) in &items {
+            let f = std::fs::File::create(dir.join(a.name)).unwrap();
+            f.set_len(a.bytes).unwrap();
+            std::fs::write(dir.join(format!("{}.sha256", a.name)), a.sha256).unwrap();
+        }
+        let first = core.engine().unwrap();
+        let cancel = AtomicBool::new(false);
+        core.download_first_launch(|_| {}, &cancel).unwrap();
+        assert!(!Arc::ptr_eq(&first, &core.engine().unwrap()));
+        assert!(core.helper_present());
+        assert!(core.engine_options().prefer_gpu);
     }
 }
