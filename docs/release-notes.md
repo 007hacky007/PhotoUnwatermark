@@ -8,7 +8,7 @@ PhotoUnwatermark {{version}} finds the watermarks that repeat across a set of ph
 - **macOS:** [{{dmg}}](https://github.com/007hacky007/PhotoUnwatermark/releases/download/v{{version}}/{{dmg}}). Apple silicon Macs only (M1 or newer); Intel Macs are not supported yet. macOS 12 or newer.
 - **Windows:** [{{exe}}](https://github.com/007hacky007/PhotoUnwatermark/releases/download/v{{version}}/{{exe}}). Windows 10 or 11, 64-bit. A single portable exe, no installer.
 
-On first launch the app downloads the models it needs and then works offline.
+On first launch the app downloads the models it needs (and, on Windows, a graphics card helper) and then works offline.
 
 ## Opening on macOS
 

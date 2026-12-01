@@ -48,7 +48,7 @@ new files in a folder next to them.
   faces are kept out of the automatic guess.
 - **Full resolution.** Photos are cleaned at their full size (tested up to 36 megapixels) by LaMa,
   an AI model made for filling in missing parts of an image.
-- **Offline.** After a one-time download of the AI models (about 690 MB) the app works without
+- **Offline.** After a one-time download of the AI models (about 690 MB on a Mac, about 710 MB on Windows, which also downloads a graphics card helper) the app works without
   the internet. No account, no telemetry.
 
 ## Features
@@ -134,7 +134,7 @@ Get the latest version from the
 - **Windows:** `PhotoUnwatermark-<version>-windows-x64.exe`. Windows 10 or 11, 64-bit. A single
   portable exe, no installer.
 
-On first launch the app downloads the models it needs (about 690 MB) and then works offline.
+On first launch the app downloads the models it needs (about 690 MB on a Mac, about 710 MB on Windows, which also downloads a graphics card helper) and then works offline.
 
 ### Opening on macOS
 
@@ -209,10 +209,10 @@ Once the models are downloaded:
   | macOS | `~/Library/Application Support/PhotoUnwatermark` |
   | Windows | `%LOCALAPPDATA%\PhotoUnwatermark` |
 
-  Inside: `models/` (downloaded models), `watermarks/` (saved watermarks), `cache/` (compiled-model
+  Inside: `models/` (downloaded models), `watermarks/` (saved watermarks), `gpu/` (Windows only, the graphics card helper), `cache/` (compiled-model
   cache) and `settings.json`. Removing the folder resets the app (or use Settings > Advanced >
   Remove downloaded data). Your photos are never stored there.
-- **Network use:** only the one-time model download. Photos are never uploaded.
+- **Network use:** only the one-time download of the models (and, on Windows, the graphics card helper) from this project's GitHub releases. Photos are never uploaded.
 
 ## Building from source
 
