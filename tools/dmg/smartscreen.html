@@ -1,0 +1,95 @@
+<!doctype html>
+<!--
+  README picture of the Windows SmartScreen steps, in the style of the DMG background.
+  Rendered by render.py:
+    uv run --project tools --only-group dmg python tools/dmg/render.py \
+        --page tools/dmg/smartscreen.html --width 1224 --height 660 --out <dir>
+  then <dir>/smartscreen.png is copied to docs/images/smartscreen.png.
+  smartscreen/*.png are the real dialog (Windows 11, winbench VM), cropped to the dialog.
+  Offline only: no external URLs.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PhotoUnwatermark SmartScreen steps</title>
+<style>
+  @font-face {
+    font-family: "Caveat";
+    src: url("fonts/Caveat-wght.ttf") format("truetype");
+    font-weight: 400 700;
+  }
+  :root {
+    --paper: #fbfaf6;
+    --red: #d42a2a;
+  }
+  html, body {
+    margin: 0;
+    width: 1224px;
+    height: 660px;
+    overflow: hidden;
+    background: var(--paper);
+  }
+  body {
+    position: relative;
+    font-family: "Caveat", cursive;
+    color: var(--red);
+    -webkit-font-smoothing: antialiased;
+  }
+  img.shot {
+    position: absolute;
+    top: 80px;
+    width: 532px;
+    height: 498px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+  }
+  .one { left: 70px; }
+  .two { left: 652px; }
+  svg.strokes {
+    position: absolute;
+    inset: 0;
+    width: 1224px;
+    height: 660px;
+  }
+  .strokes path {
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .red { stroke: var(--red); stroke-width: 3.2; }
+  .halo { stroke: var(--paper); stroke-width: 7; }
+  .grey { stroke: #a9a49b; stroke-width: 3; }
+  .text {
+    position: absolute;
+    white-space: nowrap;
+    font-weight: 700;
+    font-size: 36px;
+  }
+  .step1 { left: 22px; top: 14px; }
+  .step2 { left: 700px; top: 598px; }
+</style>
+</head>
+<body>
+  <img class="shot one" src="smartscreen/1-protected.png" alt="">
+  <img class="shot two" src="smartscreen/2-more-info.png" alt="">
+
+  <svg class="strokes" viewBox="0 0 1224 660" aria-hidden="true">
+    <!-- step 1: from the words down the left margin to "More info" -->
+    <path class="red" d="M36 64 C26 110 26 168 52 196 C60 204 68 208 78 209"/>
+    <path class="red" d="M66 198 C70 202 74 206 79 210 C74 214 70 218 66 223"/>
+    <!-- ring around "More info" (on the dialog, with a paper halo) -->
+    <path class="halo" d="M92 199 C110 194 140 194 158 198 C164 204 164 216 158 222 C138 226 108 226 90 222 C84 216 84 204 93 198"/>
+    <path class="red" d="M92 199 C110 194 140 194 158 198 C164 204 164 216 158 222 C138 226 108 226 90 222 C84 216 84 204 93 198"/>
+    <!-- then: grey arrow from the first dialog to the second -->
+    <path class="grey" d="M609 330 C620 326 632 326 644 330"/>
+    <path class="grey" d="M636 322 C639 325 642 328 645 330 C642 333 639 336 635 339"/>
+    <!-- step 2: from the words up to "Run anyway" -->
+    <path class="red" d="M890 606 C900 590 910 578 930 566"/>
+    <path class="red" d="M917 564 C922 565 927 566 932 566 C931 571 930 576 929 581"/>
+    <!-- ring around "Run anyway" -->
+    <path class="red" d="M936 514 C966 508 1016 508 1046 513 C1054 524 1054 546 1046 557 C1016 562 966 562 934 557 C926 546 926 524 937 513"/>
+  </svg>
+
+  <div class="text step1">1. More info</div>
+  <div class="text step2">2. Run anyway</div>
+</body>
+</html>

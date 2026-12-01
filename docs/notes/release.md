@@ -103,3 +103,93 @@ https://github.com/007hacky007/PhotoUnwatermark/actions/runs/46596272945
   rerun the dry run and check that `windows` passes `check-imports.ps1 -Standalone` and the
   `windows-exe` artifact's `.sha256` matches the exe.
 - `release`: skipped (manual run), no release created.
+
+### First release check (2026-12-01)
+
+#### Windows, winbench VM (Windows 11, build 26300, no graphics card)
+
+The release exe could not be built yet (the `ort` job needs the ONNX Runtime source, see the
+dry run above). This check used the exe of the `windows-exe` job of `ci.yml` instead
+(`gh workflow run ci.yml`, run 46599576816, sha256 `fdf0777d...789f2fb6`): same app, but linked
+against the prebuilt ONNX Runtime, so it needs the Visual C++ runtime. The VM already had it
+(14.51), so nothing was installed. The VM's `clean` snapshot was not reachable (other projects'
+snapshots sit on top of it), so the check ran on the newest snapshot with the app's data folders
+removed first.
+
+- Uploaded as `PhotoUnwatermark-0.1.0-windows-x64.exe` into a fresh folder, marked as downloaded
+  (`Zone.Identifier` with `ZoneId=3`) and double-clicked in Explorer. SmartScreen showed "Windows
+  protected your PC"; "More info" added "App: PhotoUnwatermark-0.1.0-windows-x64.exe, Publisher:
+  Unknown publisher" and "Run anyway"; "Run anyway" opened the app. The VM has SmartScreen turned
+  off by policy; it was turned on (`EnableSmartScreen=1`, `ShellSmartScreenLevel=Warn`) for this
+  check and the VM rolled back afterwards. The dialog is the picture in the README
+  (`docs/images/smartscreen.png`, drawn by `tools/dmg/smartscreen.html`).
+- First launch: "The app needs to download its watermark remover once (about 710 MB)". The
+  download finished in under a minute: `models/face.onnx`, `lama.onnx`, `segmenter.onnx` and
+  `gpu/DirectML.dll` (18.5 MB), each with its `.sha256`, under `%LOCALAPPDATA%\PhotoUnwatermark`.
+- Modules of the running app (`tasklist /m` and the process' module list): `VCRUNTIME140.dll`,
+  `VCRUNTIME140_1.dll`, `MSVCP140.dll` and `MSVCP140_1.dll` from `C:\WINDOWS\SYSTEM32`;
+  `DirectML.dll` from `%LOCALAPPDATA%\PhotoUnwatermark\gpu`. The exe folder holds only the exe
+  (and the test photos): no `DirectML.dll`, `VCRUNTIME*` or `MSVCP*` there.
+- The synthetic `fixed` set (8 photos, 1536x1024, `tools/synth/make_sets.py --seed 0`): one
+  group of 8 with the "PREVIEW" mark drawn. Cleaning one photo (`02.png`) ran on the processor;
+  the chip said "Using processor (slower) - why?" and its text "This computer has no graphics
+  card the app can use, so the processor is used.", details "DirectML could not be set up: ...
+  No devices detected that match the filter criteria." for all three models. The result was saved
+  in `Without watermark`; against the clean photo, the mean error inside the mark went from 41.0
+  (marked) to 6.4, and 0.10 outside it.
+- WebView2 missing: with the runtime's `Application` folder renamed (after stopping the
+  processes that hold it) the app showed the message box "PhotoUnwatermark needs the Microsoft
+  Edge WebView2 Runtime, which is not installed on this PC. ..." with OK and Cancel; OK opened the
+  WebView2 download page in Edge and the app exited. The VM was rolled back afterwards.
+
+Pending upstream ONNX Runtime:
+
+- [ ] The same pass with the release workflow's standalone exe (static CRT, self-built ORT) on
+  a VM without the Visual C++ runtime: it starts, and `tasklist /m` lists no `VCRUNTIME*` or
+  `MSVCP*` at all.
+
+#### macOS, this Mac
+
+- The local DMG (`dist-release/`) copied to a temporary folder and quarantined
+  (`xattr -w com.apple.quarantine "0081;<now>;Safari;"`): `spctl -a -t open` on the DMG says
+  `rejected, source=no usable signature`. Mounted, the app copied with `ditto` to a temporary
+  folder (not `/Applications`) carries the quarantine attribute (`0081;00000000;;`),
+  `codesign --verify --deep --strict` passes and `spctl -a -t exec` says `rejected`. `open` on it
+  started no app process; Gatekeeper's dialog came up instead, as expected.
+
+Pending, by the owner (needs a person at the Mac):
+
+- [ ] Follow the picture in the DMG window to the end (steps 2-4) and check that the app opens.
+- [ ] Clean one synthetic set (for example `fixed` from `tools/synth/make_sets.py`) and check
+  that the chip says "Using Neural Engine (fast)".
+
+#### Privacy
+
+`strings` on the CI Windows exe, on the app inside the dry-run DMG (release run 46598684371,
+artifact `macos-dmg`) and inside the local DMG, plus the DMG files themselves:
+
+- No `/Users/<name>` other than `/Users/runner/`, no `C:\Users\` other than the runner's
+  (`C:\Users\runneradmin\.cargo\registry`, 770 lines in the CI exe, which `ci.yml` builds
+  without `--remap-path-prefix`; the release workflow remaps it), no local login name (also not
+  as UTF-16 in the exe).
+- Upstream ONNX Runtime build paths: 616 `/Users/runner/work/ort-artifacts/...` lines in each
+  DMG's app, 697 `D:\a\ort-artifacts\...` lines in the exe.
+- Email addresses: only `appro@openssl.org` (OpenSSL's assembly credits) and `info@e-szigno.hu`
+  (a root certificate), both from bundled libraries; nothing else.
+- `docs/release-notes.md` names no person, email or local path.
+
+## Release checklist
+
+For each release, in order:
+
+- [ ] The release commit is green on `ci.yml`. If GitHub never started a job ("not acquired by
+  Runner"), rerun it with `gh run rerun <id> --failed`.
+- [ ] The finding and removal thresholds were checked on the synthetic sets and on real sets
+  (spec, Quality bar; numbers in `docs/notes/thresholds.md`).
+- [ ] A person who has not seen the app has tried it (spec, usability check), or the owner
+  waives it for 0.1.0.
+- [ ] The version is bumped in `Cargo.toml` (`[workspace.package]`) and `app/package.json`.
+- [ ] Owner: `git tag v<version>` and `git push origin v<version>`.
+- [ ] The release workflow drafts the release; edit the draft's "What is new" paragraph (and drop
+  its HTML comment).
+- [ ] Owner: publish the draft.

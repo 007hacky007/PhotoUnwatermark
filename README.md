@@ -10,7 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="#getting-started"><b>Getting started</b></a>
+  <a href="#download"><b>Download</b></a>
+  &nbsp;·&nbsp;
+  <a href="#getting-started">Getting started</a>
   &nbsp;·&nbsp;
   <a href="#features">Features</a>
   &nbsp;·&nbsp;
@@ -122,34 +124,63 @@ runs on the processor: in a Windows 11 virtual machine without one, the 6-megapi
 in the screenshots took about 25 seconds each at Best detail. All measurements and how they were
 made: [docs/notes/thresholds.md](docs/notes/thresholds.md).
 
+## Download
+
+Get the latest version from the
+[Releases page](https://github.com/007hacky007/PhotoUnwatermark/releases/latest):
+
+- **macOS:** `PhotoUnwatermark-<version>-macos-arm64.dmg`. Apple silicon Macs only (M1 or newer);
+  Intel Macs are not supported yet. macOS 12 or newer.
+- **Windows:** `PhotoUnwatermark-<version>-windows-x64.exe`. Windows 10 or 11, 64-bit. A single
+  portable exe, no installer.
+
+On first launch the app downloads the models it needs (about 690 MB) and then works offline.
+
+### Opening on macOS
+
+The app is not notarized by Apple, so macOS blocks the first open. The DMG window shows the same
+steps:
+
+1. Open the DMG and double-click PhotoUnwatermark ("Run me"). macOS says it cannot check the app.
+2. Click **Done**.
+3. Open System Settings > Privacy & Security (scroll down).
+4. Click **Open Anyway** and confirm.
+
+Tip: on macOS 14 or older, right-click the app and choose Open instead.
+
+If macOS still refuses, remove the download mark from the DMG in Terminal and open it again:
+
+```sh
+xattr -d com.apple.quarantine PhotoUnwatermark-<version>-macos-arm64.dmg
+```
+
+### Opening on Windows
+
+The exe is not signed, so Microsoft Defender SmartScreen may show "Windows protected your PC" on
+the first start:
+
+1. Click **More info**.
+2. Click **Run anyway**.
+
+<p align="center">
+  <img src="docs/images/smartscreen.png" width="760" alt="The Windows protected your PC dialog twice: first with More info circled, then with the Run anyway button circled">
+</p>
+
+The app needs the Microsoft Edge WebView2 Runtime, which Windows 10 and 11 usually have. If it is
+missing, the app says so and opens the download page: install the Evergreen runtime, then start
+PhotoUnwatermark again.
+
+### Checksums
+
+Each download has a `.sha256` file. Put both in one folder and check:
+
+- macOS: `shasum -a 256 -c PhotoUnwatermark-<version>-macos-arm64.dmg.sha256`
+- Windows (PowerShell): `Get-FileHash PhotoUnwatermark-<version>-windows-x64.exe`, then compare
+  the hash with the first word of the `.sha256` file (case does not matter).
+
 ## Getting started
 
-There is no ready-made download yet; a DMG for macOS and a portable exe for Windows come next.
-Until then, run it from source.
-
-Prerequisites: Rust stable (via [rustup](https://rustup.rs)), Node LTS and
-[pnpm](https://pnpm.io). On Windows also the Microsoft C++ build tools and WebView2 (part of
-Windows 11).
-
-```sh
-git clone https://github.com/007hacky007/PhotoUnwatermark.git
-cd PhotoUnwatermark
-pnpm -C app install
-pnpm -C app tauri dev
-```
-
-On first start the app downloads its AI models (about 690 MB) and then works offline. For
-development you can fetch them yourself and point the app at them:
-
-```sh
-PUW_MODELS_DIR=/path/to/models scripts/fetch-models.sh
-PUW_MODELS_DIR=/path/to/models pnpm -C app tauri dev
-```
-
-(On Windows use `scripts/fetch-models.ps1`.) A release binary without an installer:
-`pnpm -C app tauri build --no-bundle`, then run `target/release/photounwatermark`.
-
-Then, in the app:
+Once the models are downloaded:
 
 1. **Add every photo with the watermark**, also the ones you do not want cleaned, and click
    **Find watermarks**.
@@ -182,6 +213,30 @@ Then, in the app:
   cache) and `settings.json`. Removing the folder resets the app (or use Settings > Advanced >
   Remove downloaded data). Your photos are never stored there.
 - **Network use:** only the one-time model download. Photos are never uploaded.
+
+## Building from source
+
+Prerequisites: Rust stable (via [rustup](https://rustup.rs)), Node LTS and
+[pnpm](https://pnpm.io). On Windows also the Microsoft C++ build tools and WebView2 (part of
+Windows 11).
+
+```sh
+git clone https://github.com/007hacky007/PhotoUnwatermark.git
+cd PhotoUnwatermark
+pnpm -C app install
+pnpm -C app tauri dev
+```
+
+On first start the app downloads its AI models (about 690 MB) and then works offline. For
+development you can fetch them yourself and point the app at them:
+
+```sh
+PUW_MODELS_DIR=/path/to/models scripts/fetch-models.sh
+PUW_MODELS_DIR=/path/to/models pnpm -C app tauri dev
+```
+
+(On Windows use `scripts/fetch-models.ps1`.) A release binary without an installer:
+`pnpm -C app tauri build --no-bundle`, then run `target/release/photounwatermark`.
 
 ## For developers
 

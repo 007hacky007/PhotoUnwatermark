@@ -45,3 +45,10 @@ background alone:
 
     uv run --project tools --only-group dmg playwright install chromium
     uv run --project tools --only-group dmg python tools/dmg/render.py --out dist-release/dmg-background
+
+`dmg/smartscreen.html` draws the README picture of the Windows SmartScreen steps
+(`docs/images/smartscreen.png`) in the same style, over the real dialog in `dmg/smartscreen/`:
+
+    uv run --project tools --only-group dmg python tools/dmg/render.py \
+        --page tools/dmg/smartscreen.html --width 1224 --height 660 --out dist-release/smartscreen
+    cp dist-release/smartscreen/smartscreen.png docs/images/smartscreen.png
