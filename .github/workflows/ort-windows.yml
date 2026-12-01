@@ -10,10 +10,6 @@ on:
       lib-path:
         description: ORT_LIB_PATH for ort-sys (ORT_LIB_PROFILE=Release), relative to the workspace
         value: ${{ jobs.ort.outputs.lib-path }}
-  push:
-    paths:
-      - .github/workflows/ort-windows.yml
-      - scripts/build-ort.ps1
 
 jobs:
   ort:

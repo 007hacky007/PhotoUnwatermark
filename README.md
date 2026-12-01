@@ -250,7 +250,9 @@ PUW_MODELS_DIR=/path/to/models pnpm -C app tauri dev
 | `docs/` | The design, the plans and the measurements |
 
 Tests: `cargo test --workspace --release` and `pnpm -C app test`. The tests that run the real
-models need `PUW_MODELS_DIR`. The design is in
+models need `PUW_MODELS_DIR`. Before pushing, `scripts/ci-local.sh` runs the CI checks on a Mac
+(workflow lint through Docker, then the steps of the `check` job; `--quick` skips `cargo test`).
+The Windows-only steps still need the CI runner. The design is in
 [docs/superpowers/specs/2026-11-23-photounwatermark-design.md](docs/superpowers/specs/2026-11-23-photounwatermark-design.md).
 
 ## License
