@@ -1,6 +1,39 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="#2f6fde"/>
-  <rect x="208" y="240" width="608" height="544" rx="56" fill="#ffffff"/>
-  <circle cx="624" cy="400" r="64" fill="#f5b83d"/>
-  <path d="M256 736 L432 512 L560 656 L640 576 L768 736 Z" fill="#3aa76d"/>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3d7be8"/>
+      <stop offset="1" stop-color="#2450b8"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8ccbff"/>
+      <stop offset="1" stop-color="#dff1ff"/>
+    </linearGradient>
+    <!-- the stamp fades out from left to right: it is being lifted off -->
+    <linearGradient id="lift" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.9"/>
+      <stop offset="0.45" stop-color="#ffffff" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="photo">
+      <rect x="216" y="280" width="560" height="496" rx="28"/>
+    </clipPath>
+  </defs>
+  <!-- tile -->
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
+  <!-- photo with a white frame -->
+  <rect x="184" y="248" width="624" height="560" rx="56" fill="#ffffff"/>
+  <g clip-path="url(#photo)">
+    <rect x="216" y="280" width="560" height="496" fill="url(#sky)"/>
+    <circle cx="352" cy="392" r="60" fill="#f7b733"/>
+    <path d="M216 712 L404 500 L524 630 L604 552 L776 716 L776 776 L216 776 Z" fill="#2e9d62"/>
+    <path d="M216 776 L216 730 Q440 660 776 730 L776 776 Z" fill="#23804f"/>
+    <!-- the stamp -->
+    <rect x="264" y="604" width="464" height="84" rx="42" fill="url(#lift)"/>
+  </g>
+  <!-- big sparkle on the photo's corner -->
+  <path d="M776 176 C794 260 818 284 902 302 C818 320 794 344 776 428 C758 344 734 320 650 302 C734 284 758 260 776 176 Z"
+        fill="#ffd84d" stroke="#1d4299" stroke-width="18" stroke-linejoin="round"/>
+  <!-- small sparkle -->
+  <path d="M640 520 C646 548 654 556 682 562 C654 568 646 576 640 604 C634 576 626 568 598 562 C626 556 634 548 640 520 Z"
+        fill="#ffffff"/>
 </svg>

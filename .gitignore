@@ -15,3 +15,4 @@ dist/
 /app/src-tauri/gen/
 /models/
 .DS_Store
+/dist-release/

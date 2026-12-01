@@ -1,0 +1,128 @@
+<!doctype html>
+<!--
+  DMG window background, rendered by render.py at 660x420 CSS px (1x and 2x).
+  The Finder places the app icon centred at (165, 200) and the Applications link at
+  (495, 200), 128 px icons, labels below them (settings.py). Keep those areas clear.
+  Offline only: no external URLs.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PhotoUnwatermark DMG background</title>
+<style>
+  @font-face {
+    font-family: "Caveat";
+    src: url("fonts/Caveat-wght.ttf") format("truetype");
+    font-weight: 400 700;
+  }
+  :root {
+    --paper: #fbfaf6;
+    --red: #d42a2a;
+    --pencil: #5d5a55;
+  }
+  html, body {
+    margin: 0;
+    width: 660px;
+    height: 420px;
+    overflow: hidden;
+    background: var(--paper);
+  }
+  body {
+    position: relative;
+    font-family: "Caveat", cursive;
+    color: var(--red);
+    -webkit-font-smoothing: antialiased;
+  }
+  svg.strokes {
+    position: absolute;
+    inset: 0;
+    width: 660px;
+    height: 420px;
+  }
+  .strokes path {
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .red { stroke: var(--red); stroke-width: 3.2; }
+  .grey { stroke: #a9a49b; stroke-width: 3; }
+  .text {
+    position: absolute;
+    white-space: nowrap;
+    font-weight: 700;
+  }
+  .step1 { left: 34px; top: 34px; font-size: 34px; }
+  .steps {
+    position: absolute;
+    left: 40px;
+    top: 306px;
+    font-size: 26px;
+    line-height: 32px;
+    font-weight: 700;
+  }
+  .steps div { white-space: nowrap; }
+  .boxed { position: relative; display: inline-block; margin: 0 4px 0 10px; }
+  .boxed svg {
+    position: absolute;
+    left: -9px;
+    top: -1px;
+    width: calc(100% + 18px);
+    height: calc(100% + 2px);
+    overflow: visible;
+  }
+  .boxed svg path { fill: none; stroke: var(--red); stroke-width: 2.2; stroke-linecap: round; }
+  .note {
+    position: absolute;
+    right: 28px;
+    top: 30px;
+    width: 250px;
+    color: var(--pencil);
+    font-size: 20px;
+    line-height: 22px;
+    font-weight: 600;
+    white-space: normal;
+    text-align: left;
+  }
+  .note code {
+    display: inline-block;
+    margin-top: 8px;
+    font-family: Menlo, Monaco, monospace;
+    font-size: 10.5px;
+    line-height: 14px;
+    font-weight: 400;
+    color: #44413c;
+    background: #efece4;
+    border-radius: 4px;
+    padding: 2px 6px;
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+  <svg class="strokes" viewBox="0 0 660 420" aria-hidden="true">
+    <!-- drag arrow: app -> Applications -->
+    <path class="grey" d="M252 204 C300 190 350 188 404 200"/>
+    <path class="grey" d="M391 186 C397 192 402 196 406 200 C400 205 394 210 389 216"/>
+    <!-- step 1: curl from the words down to the app icon -->
+    <path class="red" d="M152 76 C172 84 180 96 176 114 C174 120 172 124 170 128"/>
+    <path class="red" d="M160 117 C163 122 167 126 170 130 C174 125 179 121 184 118"/>
+    <!-- underline of "1. Run me" -->
+    <path class="red" d="M36 82 C70 79 106 81 140 78"/>
+    <!-- divider between icons and the steps below -->
+    <path class="grey" style="stroke-width:1.6" d="M40 298 C200 295 430 297 620 294"/>
+  </svg>
+
+  <div class="text step1">1. Run me</div>
+
+  <div class="note">
+    On macOS 14 or older: right-click the app and choose Open
+    <code>xattr -d com.apple.quarantine &lt;dmg&gt;</code>
+  </div>
+
+  <div class="steps">
+    <div>2. Click <span class="boxed">Done<svg viewBox="0 0 100 40" preserveAspectRatio="none"><path d="M8 6 C30 2 72 3 94 7 C99 16 98 28 93 35 C70 39 30 38 7 35 C2 26 2 14 9 5"/></svg></span></div>
+    <div>3. Open System Settings &gt; Privacy &amp; Security (scroll down)</div>
+    <div>4. <span class="boxed">Open Anyway<svg viewBox="0 0 100 40" preserveAspectRatio="none"><path d="M8 6 C30 2 72 3 94 7 C99 16 98 28 93 35 C70 39 30 38 7 35 C2 26 2 14 9 5"/></svg></span></div>
+  </div>
+</body>
+</html>

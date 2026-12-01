@@ -56,7 +56,7 @@ a different one. Worst case: the same watermark placed at a different spot on ea
 
 ## Constraints
 
-- **Platforms:** macOS 12+ as a universal binary (Apple Silicon + Intel); Windows 10/11 x64.
+- **Platforms:** macOS 12+ on Apple silicon (Intel Macs are not supported in v1, owner's decision 2026-11-30); Windows 10/11 x64.
 - **Distribution, macOS:** `.app` ad-hoc signed (`codesign -s -`), not notarized, no Apple Developer ID. Shipped in
   a DMG built with `dmgbuild`. The DMG window background is an HTML page rendered to 1x and 2x PNGs (combined to a
   HiDPI TIFF) that shows the app icon and hand-drawn red pencil steps: "1. Run me", "2. Click Done",
@@ -248,7 +248,7 @@ conversion tooling (Python) lives in the repo under a separate tools folder and 
 
 ## Release
 
-GitHub Actions: on tag, build macOS universal `.app` (ad-hoc signed) -> DMG via `dmgbuild` with the rendered
+GitHub Actions: on tag, build macOS arm64 `.app` (ad-hoc signed) -> DMG via `dmgbuild` with the rendered
 background -> `.sha256`; build Windows portable `.exe` -> `.sha256`; create/update the release with notes that
 include the opening steps for both systems. Model assets attached to a separate, rarely changing release tag that
 the app references by URL + hash.

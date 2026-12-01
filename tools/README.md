@@ -34,3 +34,14 @@ the shipped dtype per model to `models/` and exits non-zero on any failure, incl
 candidate that misses its parity threshold. The tests check
 the built directory (`PUW_MODELS_DIR` to point elsewhere), so they need the two steps above first.
 Licences: [models/LICENSES.md](models/LICENSES.md).
+
+## DMG background
+
+`dmg/background.html` is the macOS DMG window background (660x420 points, hand-drawn steps in the
+bundled Caveat font, OFL: [dmg/fonts/OFL.txt](dmg/fonts/OFL.txt)). `dmg/render.py` renders it with
+Playwright at 1x and 2x and joins them into a HiDPI TIFF; `dmg/settings.py` is the `dmgbuild`
+layout. Both run from `scripts/build-dmg.sh <version>`, which builds the whole DMG. To look at the
+background alone:
+
+    uv run --project tools --only-group dmg playwright install chromium
+    uv run --project tools --only-group dmg python tools/dmg/render.py --out dist-release/dmg-background

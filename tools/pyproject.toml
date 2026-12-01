@@ -21,3 +21,9 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["synth"]
+
+[dependency-groups]
+dmg = [
+    "dmgbuild>=2.0.0",
+    "playwright>=1.65.2",
+]
